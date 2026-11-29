@@ -7,3 +7,16 @@ coverage/
 .env*
 !.env.example
 !.env.emulator.example
+# Firebase active configuration - never commit
+firebase-applet-config.json
+firebase-staging-config.json
+
+# Service account and private credentials
+*service-account*.json
+*-firebase-adminsdk-*.json
+credentials*.json
+*.pem
+*.key
+
+# Deployment local state
+.vercel/
