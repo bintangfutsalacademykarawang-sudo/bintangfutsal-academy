@@ -21,11 +21,13 @@ import {
   Cloud,
   CloudOff,
   Archive,
-  RotateCcw
+  RotateCcw,
+  Lock
 } from 'lucide-react';
 import { CategoryFilterModal } from '../modals/CategoryFilterModal';
 import { StudentBarcodeModal } from '../modals/StudentBarcodeModal';
 import { exportStudentsExcel, exportStudentsPDF } from '../../utils/exportHelpers';
+import { sanitizeStudentsForRole } from '../../utils/piiSanitizer';
 
 export interface CloudSyncStatusInfo {
   status: 'connecting' | 'connected' | 'error' | 'offline';
@@ -38,6 +40,9 @@ export interface CloudSyncStatusInfo {
   errorMessage: string | null;
 }
 
+import { matchesStudentSearch } from '../../utils/studentSearch';
+export { matchesStudentSearch };
+
 interface AdminStudentsViewProps {
   students: Student[];
   onOpenAddStudent: () => void;
@@ -48,6 +53,8 @@ interface AdminStudentsViewProps {
   onDeleteStudent?: (student: Student) => Promise<void> | void;
   cloudSyncStatus?: CloudSyncStatusInfo;
   onRetrySync?: () => void;
+  isReadOnly?: boolean;
+  isRegistrationEnabled?: boolean;
 }
 
 export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
@@ -60,6 +67,8 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
   onDeleteStudent,
   cloudSyncStatus,
   onRetrySync,
+  isReadOnly = false,
+  isRegistrationEnabled = false,
 }) => {
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState('Semua');
@@ -112,15 +121,10 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
     setCurrentPage(1);
   }, [search, classFilter, statusFilter, pageSize]);
 
-  // Filter students based on search, selected KU, and active status
+  // Filter students based on search, selected KU, and active status (null-safe for legacy docs)
   const filtered = useMemo(() => {
     return officialStudents.filter((st) => {
-      const matchSearch =
-        st.name.toLowerCase().includes(search.toLowerCase()) ||
-        (st.nickname && st.nickname.toLowerCase().includes(search.toLowerCase())) ||
-        st.id.toLowerCase().includes(search.toLowerCase()) ||
-        st.parentName.toLowerCase().includes(search.toLowerCase()) ||
-        (st.birthPlace && st.birthPlace.toLowerCase().includes(search.toLowerCase()));
+      const matchSearch = matchesStudentSearch(st, search);
       const matchClass = classFilter === 'Semua' || st.classGroupId === classFilter;
       const matchStatus = statusFilter === 'Semua' || st.status === statusFilter;
       return matchSearch && matchClass && matchStatus;
@@ -176,7 +180,7 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
           )}
 
           <button
-            onClick={() => exportStudentsExcel(filtered)}
+            onClick={() => exportStudentsExcel(isReadOnly ? sanitizeStudentsForRole(filtered, 'coach') : filtered)}
             className="px-3.5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-xs shadow-xs transition flex items-center space-x-1.5 active:scale-95"
             title="Download Data Siswa format Excel (.xlsx)"
           >
@@ -185,7 +189,7 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
           </button>
 
           <button
-            onClick={() => exportStudentsPDF(filtered)}
+            onClick={() => exportStudentsPDF(isReadOnly ? sanitizeStudentsForRole(filtered, 'coach') : filtered)}
             className="px-3.5 py-2.5 bg-slate-900 hover:bg-black text-white font-bold rounded-xl text-xs shadow-xs transition flex items-center space-x-1.5 active:scale-95"
             title="Download Data Siswa format PDF"
           >
@@ -193,13 +197,25 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
             <span>Unduh PDF</span>
           </button>
 
-          <button
-            onClick={onOpenAddStudent}
-            className="px-4 py-2.5 bg-orange-600 hover:bg-orange-700 text-white font-extrabold rounded-xl text-xs shadow-md shadow-orange-500/20 transition flex items-center space-x-1.5 active:scale-95"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Tambah Siswa</span>
-          </button>
+          {!isReadOnly && (
+            isRegistrationEnabled ? (
+              <button
+                onClick={onOpenAddStudent}
+                className="px-4 py-2.5 bg-orange-600 hover:bg-orange-700 text-white font-extrabold rounded-xl text-xs shadow-md shadow-orange-500/20 transition flex items-center space-x-1.5 active:scale-95"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Siswa</span>
+              </button>
+            ) : (
+              <span
+                title="Pendaftaran siswa baru dikunci sementara hingga koneksi Firestore live & counter terverifikasi"
+                className="px-3.5 py-2.5 bg-amber-50 text-amber-900 border border-amber-300 font-extrabold rounded-xl text-xs flex items-center space-x-1.5 select-none"
+              >
+                <Lock className="w-3.5 h-3.5 text-amber-700" />
+                <span>Pendaftaran Dikunci</span>
+              </span>
+            )
+          )}
         </div>
       </div>
 
@@ -426,8 +442,8 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
                 <th className="px-4 py-3.5">Foto & Nama</th>
                 <th className="px-4 py-3.5">Nama Orang Tua</th>
                 <th className="px-4 py-3.5">Kelompok (KU)</th>
-                <th className="px-4 py-3.5">Tempat & Tgl Lahir</th>
-                <th className="px-4 py-3.5">Nomor WhatsApp</th>
+                {!isReadOnly && <th className="px-4 py-3.5">Tempat & Tgl Lahir</th>}
+                {!isReadOnly && <th className="px-4 py-3.5">Nomor WhatsApp</th>}
                 <th className="px-4 py-3.5">Status</th>
                 <th className="px-4 py-3.5 text-center">Aksi</th>
               </tr>
@@ -435,7 +451,7 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-12 text-center text-slate-400">
+                  <td colSpan={isReadOnly ? 6 : 8} className="px-4 py-12 text-center text-slate-400">
                     {students.length === 0 ? (
                       cloudSyncStatus?.status === 'connecting' ? (
                         <div className="space-y-3 py-6 max-w-sm mx-auto">
@@ -472,12 +488,14 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
                         <div className="space-y-2 py-6">
                           <p className="text-sm font-bold text-slate-700">Belum Ada Siswa Terdaftar</p>
                           <p className="text-xs text-slate-500">Database Firestore terhubung tetapi belum memiliki dokumen siswa aktif.</p>
-                          <button
-                            onClick={onOpenAddStudent}
-                            className="mt-3 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white font-bold rounded-xl text-xs transition"
-                          >
-                            Tambah Siswa Pertama
-                          </button>
+                          {!isReadOnly && isRegistrationEnabled && (
+                            <button
+                              onClick={onOpenAddStudent}
+                              className="mt-3 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white font-bold rounded-xl text-xs transition"
+                            >
+                              Tambah Siswa Pertama
+                            </button>
+                          )}
                         </div>
                       )
                     ) : (
@@ -542,11 +560,15 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
                         {st.classGroupId}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-slate-700">
-                      <span className="font-bold text-slate-900">{st.birthPlace || 'Karawang'}</span>,{' '}
-                      <span className="text-slate-500">{formatDateIndo(st.birthDate)}</span>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-slate-600 tabular-nums">{st.phone}</td>
+                    {!isReadOnly && (
+                      <td className="px-4 py-3 text-slate-700">
+                        <span className="font-bold text-slate-900">{st.birthPlace || 'Karawang'}</span>,{' '}
+                        <span className="text-slate-500">{formatDateIndo(st.birthDate)}</span>
+                      </td>
+                    )}
+                    {!isReadOnly && (
+                      <td className="px-4 py-3 font-mono text-slate-600 tabular-nums">{st.phone}</td>
+                    )}
                     <td className="px-4 py-3">
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -567,13 +589,15 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
                         >
                           <QrCode className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          onClick={() => onOpenEditStudent(st)}
-                          title="Edit Data Siswa"
-                          className="p-1.5 bg-white hover:bg-slate-100 text-orange-600 rounded-lg border border-slate-200 transition shadow-xs active:scale-95"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
+                        {!isReadOnly && (
+                          <button
+                            onClick={() => onOpenEditStudent(st)}
+                            title="Edit Data Siswa"
+                            className="p-1.5 bg-white hover:bg-slate-100 text-orange-600 rounded-lg border border-slate-200 transition shadow-xs active:scale-95"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           onClick={() => onOpenDetailStudent(st)}
                           title="Detail Siswa"
@@ -581,37 +605,39 @@ export const AdminStudentsView: React.FC<AdminStudentsViewProps> = ({
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </button>
-                        {st.status === 'Aktif' ? (
-                          <button
-                            onClick={() => setStudentToArchive(st)}
-                            title={`Arsipkan Data ${st.name} (Non-Aktifkan)`}
-                            className="p-1.5 bg-white hover:bg-amber-50 text-amber-600 rounded-lg border border-slate-200 hover:border-amber-300 transition shadow-xs active:scale-95"
-                          >
-                            <Archive className="w-3.5 h-3.5" />
-                          </button>
-                        ) : (
-                          <>
+                        {!isReadOnly && (
+                          st.status === 'Aktif' ? (
                             <button
-                              onClick={() => setStudentToReactivate(st)}
-                              title={`Aktifkan Kembali Siswa ${st.name}`}
-                              className="p-1.5 bg-white hover:bg-emerald-50 text-emerald-600 rounded-lg border border-slate-200 hover:border-emerald-300 transition shadow-xs active:scale-95"
+                              onClick={() => setStudentToArchive(st)}
+                              title={`Arsipkan Data ${st.name} (Non-Aktifkan)`}
+                              className="p-1.5 bg-white hover:bg-amber-50 text-amber-600 rounded-lg border border-slate-200 hover:border-amber-300 transition shadow-xs active:scale-95"
                             >
-                              <RotateCcw className="w-3.5 h-3.5" />
+                              <Archive className="w-3.5 h-3.5" />
                             </button>
-                            {onDeleteStudent && (
+                          ) : (
+                            <>
                               <button
-                                onClick={() => {
-                                  setStudentToDelete(st);
-                                  setIsConfirmedExplicitly(false);
-                                  setDeleteErrorMessage(null);
-                                }}
-                                title={`Hapus Permanen Data ${st.name} (${st.id})`}
-                                className="p-1.5 bg-white hover:bg-rose-50 text-rose-600 rounded-lg border border-slate-200 hover:border-rose-300 transition shadow-xs active:scale-95"
+                                onClick={() => setStudentToReactivate(st)}
+                                title={`Aktifkan Kembali Siswa ${st.name}`}
+                                className="p-1.5 bg-white hover:bg-emerald-50 text-emerald-600 rounded-lg border border-slate-200 hover:border-emerald-300 transition shadow-xs active:scale-95"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <RotateCcw className="w-3.5 h-3.5" />
                               </button>
-                            )}
-                          </>
+                              {onDeleteStudent && (
+                                <button
+                                  onClick={() => {
+                                    setStudentToDelete(st);
+                                    setIsConfirmedExplicitly(false);
+                                    setDeleteErrorMessage(null);
+                                  }}
+                                  title={`Hapus Permanen Data ${st.name} (${st.id})`}
+                                  className="p-1.5 bg-white hover:bg-rose-50 text-rose-600 rounded-lg border border-slate-200 hover:border-rose-300 transition shadow-xs active:scale-95"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </>
+                          )
                         )}
                       </div>
                     </td>

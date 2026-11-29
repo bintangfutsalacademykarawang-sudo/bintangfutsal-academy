@@ -64,6 +64,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { route: 'invoices', label: 'Sistem Tagihan & SPP', icon: CreditCard },
   ];
 
+  const coachLinks: SidebarLink[] = [
+    { route: 'attendance', label: 'Absensi Lapangan', icon: CheckCircle },
+    { route: 'students', label: 'Data Siswa', icon: Users },
+    { route: 'erapport', label: 'E-Rapport Siswa', icon: Award },
+    { route: 'fingerprint', label: 'Hardware Fingerprint', icon: Fingerprint },
+  ];
+
   const parentLinks: SidebarLink[] = [
     { route: 'parent-dashboard', label: 'Dashboard Orang Tua', icon: Home },
     { route: 'parent-attendance', label: 'Kalender Absensi', icon: CalendarDays },
@@ -72,7 +79,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { route: 'parent-report', label: 'Rapor Perkembangan', icon: Award },
   ];
 
-  const links: SidebarLink[] = role === 'admin' ? adminLinks : parentLinks;
+  const links: SidebarLink[] = role === 'admin' ? adminLinks : role === 'coach' ? coachLinks : parentLinks;
 
   return (
     <>
@@ -109,16 +116,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             })}
           </nav>
 
-          {/* Sidebar Quick Actions for Admin */}
-          {role === 'admin' && (
+          {/* Sidebar Quick Actions for Admin & Pelatih */}
+          {(role === 'admin' || role === 'coach') && (
             <div className="pt-3 border-t border-slate-200 space-y-2">
-              <button 
-                onClick={onOpenRecordCash}
-                className="w-full py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs rounded-xl border border-emerald-300 flex items-center justify-center space-x-2 transition active:scale-95"
-              >
-                <PlusCircle className="w-4 h-4 text-emerald-600" />
-                <span>Catat Mutasi Kas</span>
-              </button>
+              {role === 'admin' && (
+                <button 
+                  onClick={onOpenRecordCash}
+                  className="w-full py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs rounded-xl border border-emerald-300 flex items-center justify-center space-x-2 transition active:scale-95"
+                >
+                  <PlusCircle className="w-4 h-4 text-emerald-600" />
+                  <span>Catat Mutasi Kas</span>
+                </button>
+              )}
 
               <button 
                 onClick={onOpenFingerprint}

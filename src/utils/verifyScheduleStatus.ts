@@ -23,8 +23,8 @@ testDates.forEach((test, index) => {
     startTime: '14:00',
     endTime: '16:00',
     classGroupId: 'U10',
-    courtName: 'Bintang Futsal',
-    coaches: ['Coach Hanif'],
+    courtName: 'Lapangan Contoh A',
+    coaches: ['Pelatih Contoh'],
     status: 'Akan Datang' as const
   };
 
@@ -40,8 +40,8 @@ const sampleSchedule = {
   startTime: '14:00',
   endTime: '16:00',
   classGroupId: 'U10',
-  courtName: 'Bintang Futsal',
-  coaches: ['Coach Hanif'],
+  courtName: 'Lapangan Contoh A',
+  coaches: ['Pelatih Contoh'],
   status: 'Akan Datang' as const
 };
 

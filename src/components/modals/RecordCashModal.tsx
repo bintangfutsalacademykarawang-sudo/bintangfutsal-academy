@@ -19,7 +19,7 @@ export const RecordCashModal: React.FC<RecordCashModalProps> = ({
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [staff, setStaff] = useState('Coach Hendra');
+  const [staff, setStaff] = useState('Admin Akademi');
 
   if (!isOpen) return null;
 
@@ -144,7 +144,7 @@ export const RecordCashModal: React.FC<RecordCashModalProps> = ({
               required
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Contoh: Pembayaran sewa lapangan 2 jam FlaminGO"
+              placeholder="Contoh: Pembayaran sewa lapangan latihan 2 jam"
               className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:border-blue-600"
             />
           </div>

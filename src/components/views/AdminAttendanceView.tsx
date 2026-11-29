@@ -28,9 +28,9 @@ interface AdminAttendanceViewProps {
   students: Student[];
   schedules: TrainingSchedule[];
   onOpenFingerprint: () => void;
-  onOpenCreateSchedule: () => void;
+  onOpenCreateSchedule?: () => void;
   onEditSchedule?: (schedule: TrainingSchedule) => void;
-  onDeleteSchedule: (id: string) => void;
+  onDeleteSchedule?: (id: string) => void;
   onQuickMarkAttendance: (studentId: string, date: string, status: 'HADIR' | 'TIDAK_HADIR') => void;
   onDeleteAttendance?: (attendanceId: string) => void;
   onManualAttendanceSubmit?: (
@@ -131,13 +131,15 @@ export const AdminAttendanceView: React.FC<AdminAttendanceViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          <button
-            onClick={onOpenCreateSchedule}
-            className="px-3.5 py-2.5 bg-[#4F46E5] hover:bg-indigo-700 text-white font-extrabold rounded-xl text-xs shadow-md shadow-indigo-500/20 transition flex items-center space-x-1.5 active:scale-95"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Tambah Jadwal Latihan</span>
-          </button>
+          {onOpenCreateSchedule && (
+            <button
+              onClick={onOpenCreateSchedule}
+              className="px-3.5 py-2.5 bg-[#4F46E5] hover:bg-indigo-700 text-white font-extrabold rounded-xl text-xs shadow-md shadow-indigo-500/20 transition flex items-center space-x-1.5 active:scale-95"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Tambah Jadwal Latihan</span>
+            </button>
+          )}
 
           <button
             onClick={onOpenFingerprint}
@@ -213,16 +215,18 @@ export const AdminAttendanceView: React.FC<AdminAttendanceViewProps> = ({
                   Daftar Sesi Jadwal Latihan Terdaftar
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Jadwal dibuat oleh Pelatih & Manajemen BFA. Klik sesi untuk membuka absensi.
+                  Jadwal resmi ditetapkan oleh Admin BFA. Klik sesi untuk membuka absensi.
                 </p>
               </div>
-              <button
-                onClick={onOpenCreateSchedule}
-                className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-bold text-xs rounded-xl flex items-center gap-1.5 transition self-start sm:self-auto border border-indigo-200"
-              >
-                <Plus className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Tambah Jadwal Sesi Baru</span>
-              </button>
+              {onOpenCreateSchedule && (
+                <button
+                  onClick={onOpenCreateSchedule}
+                  className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-bold text-xs rounded-xl flex items-center gap-1.5 transition self-start sm:self-auto border border-indigo-200"
+                >
+                  <Plus className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Tambah Jadwal Sesi Baru</span>
+                </button>
+              )}
             </div>
 
             <div className="overflow-x-auto">
@@ -336,35 +340,37 @@ export const AdminAttendanceView: React.FC<AdminAttendanceViewProps> = ({
                                 <Edit3 className="w-3.5 h-3.5" />
                               </button>
                             )}
-                            {confirmDeleteId === sch.id ? (
-                              <div className="flex items-center gap-1 bg-rose-50 border border-rose-300 p-1 rounded-lg">
+                            {onDeleteSchedule && (
+                              confirmDeleteId === sch.id ? (
+                                <div className="flex items-center gap-1 bg-rose-50 border border-rose-300 p-1 rounded-lg">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onDeleteSchedule(sch.id);
+                                      setConfirmDeleteId(null);
+                                    }}
+                                    className="px-2 py-0.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] rounded transition active:scale-95"
+                                  >
+                                    Hapus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-1.5 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded text-[10px] transition"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    onDeleteSchedule(sch.id);
-                                    setConfirmDeleteId(null);
-                                  }}
-                                  className="px-2 py-0.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] rounded transition active:scale-95"
+                                  onClick={() => setConfirmDeleteId(sch.id)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                                  title="Hapus jadwal latihan ini"
                                 >
-                                  Hapus
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className="px-1.5 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded text-[10px] transition"
-                                >
-                                  Batal
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(sch.id)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                                title="Hapus jadwal latihan ini"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              )
                             )}
                           </div>
                         </td>

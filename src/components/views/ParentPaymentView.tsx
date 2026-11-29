@@ -79,20 +79,24 @@ export const ParentPaymentView: React.FC<ParentPaymentViewProps> = ({
   const [qrisDataUrl, setQrisDataUrl] = useState<string>('');
   const qrisCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Standard QRIS EMV Payload for NMID: ID1026580229536, BFA Karawang, A01
-  const QRIS_NMID = 'ID1026580229536';
-  const QRIS_MERCHANT = 'BFA Karawang';
-  const QRIS_TERMINAL = 'A01';
-  const QRIS_PRINTED_BY = '93600915';
-  const QRIS_VERSION = '1.0.30.09.26';
+  // Konfigurasi QRIS & Rekening Bank operasional melalui environment variable (aman untuk repositori publik)
+  const QRIS_NMID = (import.meta.env.VITE_ACADEMY_QRIS_NMID || 'ID0000000000000').trim();
+  const QRIS_MERCHANT = (import.meta.env.VITE_ACADEMY_QRIS_MERCHANT || 'BFA Academy').trim();
+  const QRIS_TERMINAL = (import.meta.env.VITE_ACADEMY_QRIS_TERMINAL || 'A01').trim();
+  const QRIS_PRINTED_BY = (import.meta.env.VITE_ACADEMY_QRIS_PRINTED_BY || '00000000').trim();
+  const QRIS_VERSION = (import.meta.env.VITE_ACADEMY_QRIS_VERSION || '1.0.0').trim();
 
-  const BCA_ACCOUNT_NO = '5270878115';
-  const BCA_ACCOUNT_HOLDER = 'EDY SUNARSO';
+  const BCA_ACCOUNT_NO = (import.meta.env.VITE_ACADEMY_BANK_ACCOUNT_NO || '0000000000').trim();
+  const BCA_ACCOUNT_HOLDER = (import.meta.env.VITE_ACADEMY_BANK_ACCOUNT_HOLDER || 'NAMA PEMILIK REKENING AKADEMI').trim();
+  const ADMIN_WA_PHONE = (import.meta.env.VITE_ACADEMY_WA_PHONE || '6280000000000').trim();
   const BILL_AMOUNT = totalUnpaidAmount;
 
   useEffect(() => {
-    // Generate crisp QR code matching official Indonesian QRIS standard
-    const qrisPayload = `00020101021126600014ID.GO.ID102658022953601189360091510265802295360215ID10265802295360303A0151440014ID.LINKAJA.WWW01189360091510265802295360215ID10265802295360303A015204581253033605802ID5912BFA Karawang6008Karawang61054137162070703A016304`;
+    // Gunakan VITE_ACADEMY_QRIS_PAYLOAD di environment deployment; fallback placeholder sintetis untuk mode demo/publik
+    const qrisPayload = (
+      import.meta.env.VITE_ACADEMY_QRIS_PAYLOAD ||
+      '0002010102115204581253033605802ID5911BFA Academy6007CityDemo6105000006304DEMO'
+    ).trim();
     QRCode.toDataURL(qrisPayload, {
       width: 400,
       margin: 1,
@@ -164,23 +168,8 @@ export const ParentPaymentView: React.FC<ParentPaymentViewProps> = ({
     setIsSubmitting(true);
 
     try {
-      // 1. Verifikasi status autentikasi Firebase Auth sebelum mengirim
+      // 1. Verifikasi status autentikasi Firebase Auth sebelum mengirim (fail-closed)
       let currentUser = auth.currentUser;
-      if (!currentUser) {
-        // Coba pulihkan sesi Firebase Auth jika informasi wali tersedia
-        if (student?.phone && student?.id) {
-          try {
-            const authRes = await backendApi.loginParent(student.phone, student.id);
-            if (authRes && authRes.success && authRes.token && !authRes.token.startsWith('bfa_parent_token_')) {
-              await signInWithCustomToken(auth, authRes.token);
-              currentUser = auth.currentUser;
-            }
-          } catch (recoverErr) {
-            console.warn('[ParentPayment] Gagal memulihkan sesi Firebase Auth:', recoverErr);
-          }
-        }
-      }
-
       if (!currentUser) {
         const errText = 'Sesi autentikasi Firebase Auth tidak aktif (unauthenticated). Silakan keluar dan login kembali dengan WhatsApp & NIS.';
         setSubmitError(errText);
@@ -195,9 +184,11 @@ export const ParentPaymentView: React.FC<ParentPaymentViewProps> = ({
         let claims = tokenRes.claims;
 
         if (claims.role !== 'parent' || claims.studentId !== student?.id) {
-          console.warn(`[ParentPayment] Klaim token (${claims.studentId}) tidak cocok dengan ananda (${student?.id}), me-refresh token...`);
-          if (student?.phone && student?.id) {
-            const authRes = await backendApi.loginParent(student.phone, student.id);
+          console.warn(`[ParentPayment] Klaim token (${claims.studentId}) tidak cocok dengan ananda (${student?.id}), me-refresh token melalui switch-student terautentikasi...`);
+          const allowedIds = Array.isArray(claims.studentIds) ? claims.studentIds : [];
+          if (student?.id && allowedIds.includes(student.id)) {
+            const idToken = await currentUser.getIdToken();
+            const authRes = await backendApi.switchParentStudent(student.id, idToken);
             if (authRes && authRes.success && authRes.token && !authRes.token.startsWith('bfa_parent_token_')) {
               await signInWithCustomToken(auth, authRes.token);
               currentUser = auth.currentUser;
@@ -593,7 +584,7 @@ export const ParentPaymentView: React.FC<ParentPaymentViewProps> = ({
             </div>
           )}
 
-          {/* VIEW B: MANUAL BANK TRANSFER (BCA: 5270878115 a.n EDY SUNARSO) */}
+          {/* VIEW B: MANUAL BANK TRANSFER (Configured via VITE_ACADEMY_BANK_ACCOUNT_*) */}
           {selectedMethod === 'Transfer Bank' && (
             <div className="space-y-4 max-w-sm mx-auto text-left">
               <div className="bg-gradient-to-br from-blue-900 to-indigo-950 text-white rounded-2xl p-5 border border-blue-800 shadow-md space-y-4 relative overflow-hidden">
@@ -879,7 +870,7 @@ export const ParentPaymentView: React.FC<ParentPaymentViewProps> = ({
         ? `Uang tunai diserahkan langsung kepada pelatih atau petugas resmi BFA saat sesi latihan di lapangan. Mohon dicatat dan diverifikasi pada sistem BFA Hub setelah dana fisik diterima. Terima kasih.`
         : `Berikut saya lampirkan bukti transfer. Mohon dicocokkan dengan mutasi rekening/kasir dan diverifikasi pada sistem BFA Hub agar status tagihan diperbarui menjadi Lunas. Terima kasih.`)
     );
-    window.open(`https://wa.me/6281399201983?text=${waText}`, '_blank');
+    window.open(`https://wa.me/${ADMIN_WA_PHONE}?text=${waText}`, '_blank');
   };
 
   return (

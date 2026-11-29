@@ -26,7 +26,6 @@ import { StudentBarcodeModal } from '../modals/StudentBarcodeModal';
 import { ChangePasswordModal } from '../modals/ChangePasswordModal';
 import { formatDateIndo, CURRENT_SYSTEM_YEAR } from '../../data/initialData';
 import { normalizePhoneNumber, isValidIndonesianMobile } from '../../utils/phoneUtils';
-import { validateStudentPassword } from '../../utils/authUtils';
 
 interface ParentDashboardViewProps {
   student?: Student;
@@ -216,9 +215,9 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
             {/* Student Photo with Camera / Edit Button Badge */}
             <div className="relative group shrink-0">
               <div 
-                onClick={() => setIsChangePhotoOpen(true)}
-                className="w-18 h-18 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border-2 border-blue-600 shadow-md ring-4 ring-white bg-slate-100 flex items-center justify-center cursor-pointer transition hover:opacity-90"
-                title="Klik untuk mengubah foto ananda"
+                onClick={onUpdateStudentPhoto ? () => setIsChangePhotoOpen(true) : undefined}
+                className={`w-18 h-18 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border-2 border-blue-600 shadow-md ring-4 ring-white bg-slate-100 flex items-center justify-center transition ${onUpdateStudentPhoto ? 'cursor-pointer hover:opacity-90' : ''}`}
+                title={onUpdateStudentPhoto ? 'Klik untuk mengubah foto ananda' : undefined}
               >
                 {childAvatar ? (
                   <img
@@ -232,14 +231,16 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
               </div>
 
               {/* Edit Camera Badge Button */}
-              <button
-                type="button"
-                onClick={() => setIsChangePhotoOpen(true)}
-                className="absolute -bottom-1 -right-1 p-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl shadow-md border-2 border-white transition active:scale-95 flex items-center justify-center"
-                title="Ubah / Tambah Foto Siswa"
-              >
-                <Camera className="w-3.5 h-3.5" />
-              </button>
+              {onUpdateStudentPhoto && (
+                <button
+                  type="button"
+                  onClick={() => setIsChangePhotoOpen(true)}
+                  className="absolute -bottom-1 -right-1 p-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl shadow-md border-2 border-white transition active:scale-95 flex items-center justify-center"
+                  title="Ubah / Tambah Foto Siswa"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             {/* Profile Info */}
@@ -319,15 +320,17 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => setIsChangePhotoOpen(true)}
-                className="px-3 py-1.5 bg-white hover:bg-blue-50 text-blue-900 border border-blue-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs active:scale-95"
-                title="Ubah / Tambah Foto Siswa"
-              >
-                <Camera className="w-3.5 h-3.5 text-blue-600" />
-                <span>Ubah Foto</span>
-              </button>
+              {onUpdateStudentPhoto && (
+                <button
+                  type="button"
+                  onClick={() => setIsChangePhotoOpen(true)}
+                  className="px-3 py-1.5 bg-white hover:bg-blue-50 text-blue-900 border border-blue-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs active:scale-95"
+                  title="Ubah / Tambah Foto Siswa"
+                >
+                  <Camera className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Ubah Foto</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -664,13 +667,15 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
       </div>
 
       {/* Change Photo Modal */}
-      <ChangePhotoModal
-        isOpen={isChangePhotoOpen}
-        studentName={childName}
-        currentAvatar={childAvatar}
-        onClose={() => setIsChangePhotoOpen(false)}
-        onSave={handleSavePhoto}
-      />
+      {onUpdateStudentPhoto && (
+        <ChangePhotoModal
+          isOpen={isChangePhotoOpen}
+          studentName={childName}
+          currentAvatar={childAvatar}
+          onClose={() => setIsChangePhotoOpen(false)}
+          onSave={handleSavePhoto}
+        />
+      )}
 
       {/* Student Barcode ID Pass Modal */}
       <StudentBarcodeModal
@@ -687,35 +692,11 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
           studentName={childName}
           onClose={() => setIsChangePasswordOpen(false)}
           onUpdatePassword={async (studentId, currentPass, newPass) => {
-            // Verify current password first
-            let savedCustomPasswords: Record<string, string> = {};
-            try {
-              const raw = localStorage.getItem('bfa_student_passwords');
-              if (raw) savedCustomPasswords = JSON.parse(raw);
-            } catch {}
-
-            // Keamanan: HANYA menerima kata sandi khusus yang sah.
-            // Password universal (bfa123, 123456, admin123) dan tanggal lahir DITOLAK.
-            const validation = validateStudentPassword(student, currentPass, savedCustomPasswords);
-            if (!validation.isValid) {
+            if (!onUpdatePassword) {
               return false;
             }
-
-            // 1. Simpan ke database terlebih dahulu melalui handler induk (Database-First)
-            if (onUpdatePassword) {
-              const ok = await onUpdatePassword(studentId, currentPass, newPass);
-              if (ok === false) return false;
-            }
-
-            // 2. Hanya perbarui cache lokal setelah penyimpanan database berhasil
-            try {
-              const raw = localStorage.getItem('bfa_student_passwords');
-              const map = raw ? JSON.parse(raw) : {};
-              map[studentId] = newPass;
-              localStorage.setItem('bfa_student_passwords', JSON.stringify(map));
-            } catch {}
-
-            return true;
+            const ok = await onUpdatePassword(studentId, currentPass, newPass);
+            return ok !== false;
           }}
           onShowToast={(msg, type) => {
             if (onShowToast) onShowToast(msg, type);

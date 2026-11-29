@@ -2,18 +2,13 @@ import { getIdTokenResult } from 'firebase/auth';
 import { auth, approveStudentRegistration } from '../firebase';
 import { ApprovalDiagnosticResult } from '../types';
 
-export const ALLOWLISTED_ADMIN_UIDS = [
-  'UbYPHGfX3gTL8H38GTg50nATd042',
-  'h826b0NzwyRePEG2TvWCekIw7AG2',
-];
-
 /**
  * Executes student registration approval while gathering forensic diagnostic telemetry
  * tailored for display on Android mobile devices.
  * 
  * Guarantees:
  * 1. Executes approveStudentRegistration EXACTLY ONCE per invocation.
- * 2. Checks active Firebase Auth currentUser UID and matches against official allowlist.
+ * 2. Checks active Firebase Auth currentUser UID and verifies admin custom claims (no hardcoded UID allowlist).
  * 3. Inspects custom claims via forced token refresh (`getIdTokenResult(user, true)`).
  * 4. Preserves boolean false values for claims without converting to null.
  * 5. Captures native Firestore error name, code, and message on transaction rejection.
@@ -26,7 +21,6 @@ export async function runApprovalWithDiagnostics(
   const checkTimestamp = new Date().toISOString();
   const currentUser = auth.currentUser;
   const adminUid = currentUser?.uid || 'TIDAK_TERAUTENTIKASI';
-  const isAllowlistedUid = ALLOWLISTED_ADMIN_UIDS.includes(adminUid);
 
   let claimsCheckFailed = false;
   let claimsErrorMessage: string | undefined = undefined;
@@ -49,6 +43,7 @@ export async function runApprovalWithDiagnostics(
   // Extract claims preserving boolean false values
   const roleVal = rawClaims && ('role' in rawClaims) ? rawClaims.role : null;
   const adminVal = rawClaims && ('admin' in rawClaims) ? rawClaims.admin : null;
+  const isAllowlistedUid = Boolean(!claimsCheckFailed && (adminVal === true || roleVal === 'admin'));
 
   let promiseStatus: 'RESOLVED' | 'REJECTED' = 'RESOLVED';
   let errorDetails: { name: string; code: string; message: string } | undefined = undefined;

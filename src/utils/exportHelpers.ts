@@ -151,56 +151,19 @@ export const exportFinanceExcel = async (
   invoices: Invoice[] = [],
   students: Student[] = []
 ) => {
-  // 1. Pemetaan Invoices: gabungkan dari props dan cache localStorage
+  // 1. Pemetaan Invoices: sumber otoritatif dari props terautentikasi (H-03: tanpa pembacaan localStorage unscoped)
   const invoiceMap = new Map<string, Invoice>();
   invoices.forEach((inv) => {
     if (inv?.id) invoiceMap.set(inv.id, inv);
   });
 
-  try {
-    const savedInvoices = localStorage.getItem('bfa_invoices');
-    if (savedInvoices) {
-      const parsed: Invoice[] = JSON.parse(savedInvoices);
-      parsed.forEach((inv) => {
-        if (inv?.id && !invoiceMap.has(inv.id)) {
-          invoiceMap.set(inv.id, inv);
-        }
-      });
-    }
-  } catch {}
-
-  // 2. Pemetaan Siswa: gabungkan dari props dan cache localStorage
+  // 2. Pemetaan Siswa: sumber otoritatif dari props terautentikasi (H-03: tanpa pembacaan localStorage unscoped)
   const studentMap = new Map<string, Student>();
   students.forEach((st) => {
     if (st?.id) studentMap.set(st.id, st);
   });
 
-  try {
-    const savedStudents = localStorage.getItem('bfa_students');
-    if (savedStudents) {
-      const parsed: Student[] = JSON.parse(savedStudents);
-      parsed.forEach((st) => {
-        if (st?.id && !studentMap.has(st.id)) {
-          studentMap.set(st.id, st);
-        }
-      });
-    }
-  } catch {}
-
-  // 3. Resolusi dari cache lokal invoice sebelum menyentuh jaringan Firestore
-  try {
-    const savedInvoices = localStorage.getItem('bfa_invoices');
-    if (savedInvoices) {
-      const parsed: Invoice[] = JSON.parse(savedInvoices);
-      parsed.forEach((inv) => {
-        if (inv?.id && !invoiceMap.has(inv.id)) {
-          invoiceMap.set(inv.id, inv);
-        }
-      });
-    }
-  } catch {}
-
-  // Resolusi Firestore hanya untuk invoice yang benar-benar belum ada di memori maupun cache lokal (dibatasi max 15)
+  // 3. Resolusi Firestore hanya untuk invoice yang belum ada di memori (dibatasi max 15)
   const missingInvoiceIds = Array.from(
     new Set(
       mutations

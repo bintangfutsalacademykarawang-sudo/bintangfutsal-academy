@@ -277,7 +277,7 @@ export const CoachFormModal: React.FC<CoachFormModalProps> = ({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Contoh: Coach Hendra / Hendra Wijaya"
+                placeholder="Contoh: Nama Pelatih"
                 className="w-full pl-10 pr-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent transition"
               />
             </div>

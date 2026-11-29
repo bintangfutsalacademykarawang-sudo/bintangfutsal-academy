@@ -53,7 +53,7 @@ export const ApprovalDiagnosticModal: React.FC<ApprovalDiagnosticModalProps> = (
       '----------------------------------------',
       'IDENTITAS ADMIN & AUTHORIZATION:',
       `• Admin UID       : ${result.adminUid}`,
-      `• Allowlist Match : ${result.isAllowlistedUid ? 'YA (Cocok Allowlist)' : 'TIDAK (Tidak Cocok)'}`,
+      `• Otorisasi Claims: ${result.isAllowlistedUid ? 'YA (Custom Claims Admin Valid)' : 'TIDAK (Bukan Admin Claims)'}`,
       'CUSTOM CLAIMS FIREBASE AUTH:',
       `• Check Status    : ${result.claimsCheckFailed ? `GAGAL (${result.claimsErrorMessage || 'Unknown'})` : 'BERHASIL'}`,
       `• Claim [role]    : ${formatClaimValue(result.claims.role)}`,
@@ -173,16 +173,16 @@ export const ApprovalDiagnosticModal: React.FC<ApprovalDiagnosticModalProps> = (
               <span className="font-mono font-black text-slate-900 text-[11px] break-all">{result.adminUid}</span>
             </div>
             <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100">
-              <span className="text-slate-500">Kecocokan Allowlist Rules:</span>
+              <span className="text-slate-500">Otorisasi Custom Claims Admin:</span>
               {result.isAllowlistedUid ? (
                 <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px] flex items-center gap-1">
                   <ShieldCheck className="w-3 h-3 text-emerald-600" />
-                  <span>COCOK (Allowlisted UID)</span>
+                  <span>VALID (Custom Claims Admin)</span>
                 </span>
               ) : (
                 <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold text-[10px] flex items-center gap-1">
                   <ShieldAlert className="w-3 h-3 text-rose-600" />
-                  <span>TIDAK COCOK</span>
+                  <span>TIDAK VALID</span>
                 </span>
               )}
             </div>

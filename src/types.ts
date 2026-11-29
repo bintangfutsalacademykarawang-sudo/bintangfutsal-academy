@@ -1,4 +1,4 @@
-export type Role = 'admin' | 'parent';
+export type Role = 'admin' | 'coach' | 'parent';
 
 export type RouteId = 
   | 'dashboard'
@@ -84,6 +84,7 @@ export interface Student {
   jerseyNumber: number;
   documents: StudentDocuments;
   customPassword?: string;
+  hasCustomPassword?: boolean;
   registrationStatus?: RegistrationStatus;
   registrationDate?: string;
   verifiedAt?: string;
@@ -176,7 +177,7 @@ export interface TrainingSchedule {
   endTime: string; // e.g. '16:00'
   classGroupId: string; // e.g. 'U10' or 'U10, U11'
   classGroups?: string[]; // multi-KU selection (U3 s/d U40)
-  courtName: string; // e.g. 'Bintang Futsal (Lap B)'
+  courtName: string; // e.g. 'Lapangan Futsal A'
   coaches: string[]; // multi-coach selection
   status: 'Akan Datang' | 'Sedang Berjalan' | 'Selesai';
 }
@@ -187,6 +188,7 @@ export interface AuthUser {
   emailOrPhone: string;
   studentId?: string;
   studentName?: string;
+  studentIds?: string[];
 }
 
 export interface ApprovalDiagnosticResult {

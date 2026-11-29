@@ -66,3 +66,39 @@ export function isExactPhoneMatch(
   }
   return normalizePhoneNumber(phoneA) === normalizePhoneNumber(phoneB);
 }
+
+/**
+ * Generates up to 10 common formatting variants (08, 62, +62, 0062, dashed, spaced)
+ * for bounded Firestore `where('phone', 'in', variants)` queries on legacy unindexed root docs.
+ */
+export function buildLegacyPhoneQueryVariants(rawOrNormalizedPhone: string | undefined | null): string[] {
+  const norm = normalizePhoneNumber(rawOrNormalizedPhone);
+  if (!norm || !norm.startsWith('08') || norm.length < 9) {
+    return norm ? [norm] : [];
+  }
+  const body = norm.slice(1); // '81234567890'
+  const p1 = norm.slice(0, 4); // '0812'
+  const p1Intl = body.slice(0, 3); // '812'
+  const rest = norm.slice(4); // '34567890'
+  const p2 = rest.slice(0, 4); // '3456'
+  const p3 = rest.slice(4); // '7890'
+
+  const variants = new Set<string>([
+    norm, // 081234567890
+    `62${body}`, // 6281234567890
+    `+62${body}`, // +6281234567890
+    `0062${body}`, // 006281234567890
+  ]);
+
+  if (p2 && p3) {
+    variants.add(`${p1}-${p2}-${p3}`); // 0812-3456-7890
+    variants.add(`${p1} ${p2} ${p3}`); // 0812 3456 7890
+    variants.add(`+62 ${p1Intl}-${p2}-${p3}`); // +62 812-3456-7890
+    variants.add(`+62 ${p1Intl} ${p2} ${p3}`); // +62 812 3456 7890
+    variants.add(`+62-${p1Intl}-${p2}-${p3}`); // +62-812-3456-7890
+    variants.add(`62-${p1Intl}-${p2}-${p3}`); // 62-812-3456-7890
+  }
+
+  return Array.from(variants).slice(0, 10);
+}
+

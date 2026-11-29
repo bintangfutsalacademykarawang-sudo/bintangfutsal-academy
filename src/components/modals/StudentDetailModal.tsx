@@ -12,12 +12,13 @@ interface StudentDetailModalProps {
   invoices: Invoice[];
   attendances: Attendance[];
   onClose: () => void;
-  onEdit: (student: Student) => void;
+  onEdit?: (student: Student) => void;
   onArchive?: (student: Student) => void;
   onReactivate?: (student: Student) => void;
   onDelete?: (student: Student) => Promise<void> | void;
   onSetCustomPassword?: (studentId: string, newPassword: string) => Promise<void>;
   onShowToast?: (msg: string, type?: 'success' | 'warning' | 'info' | 'error') => void;
+  isReadOnly?: boolean;
 }
 
 export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
@@ -33,6 +34,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
   onDelete,
   onSetCustomPassword,
   onShowToast,
+  isReadOnly = false,
 }) => {
   const [subtab, setSubtab] = useState<'overview' | 'barcode' | 'absensi' | 'pembayaran' | 'rapor' | 'berkas'>('overview');
   const [isBarcodeCardOpen, setIsBarcodeCardOpen] = useState(false);
@@ -158,7 +160,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                 {student.id} • Kelompok: <strong className="text-blue-700">{student.classGroupId}</strong> • Posisi: <strong className="text-orange-600">{student.position || 'Belum Ditentukan'} (#{student.jerseyNumber || '-'})</strong>
               </p>
               <p className="text-[11px] text-blue-700 font-bold mt-0.5">
-                Wali: {student.parentName} ({student.phone})
+                {isReadOnly ? `Wali: ${student.parentName}` : `Wali: ${student.parentName} (${student.phone})`}
               </p>
             </div>
           </div>
@@ -173,16 +175,18 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
               <span>Kartu Barcode</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => onEdit(student)}
-              className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold border border-slate-200 flex items-center space-x-1.5 transition active:scale-95 shadow-xs"
-            >
-              <Edit3 className="w-3.5 h-3.5 text-orange-600" />
-              <span>Edit Data</span>
-            </button>
+            {!isReadOnly && onEdit && (
+              <button
+                type="button"
+                onClick={() => onEdit(student)}
+                className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold border border-slate-200 flex items-center space-x-1.5 transition active:scale-95 shadow-xs"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-orange-600" />
+                <span>Edit Data</span>
+              </button>
+            )}
 
-            {student.status === 'Aktif' ? (
+            {!isReadOnly && (student.status === 'Aktif' ? (
               onArchive && (
                 <button
                   type="button"
@@ -223,7 +227,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                   </button>
                 )}
               </div>
-            )}
+            ))}
           </div>
         </div>
 
@@ -235,7 +239,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
             { id: 'absensi' as const, label: 'Absensi' },
             { id: 'pembayaran' as const, label: 'Pembayaran' },
             { id: 'rapor' as const, label: 'Rapor (20 Indikator)' },
-            { id: 'berkas' as const, label: 'Berkas Dokumen' },
+            ...(!isReadOnly ? [{ id: 'berkas' as const, label: 'Berkas Dokumen' }] : []),
           ].map((tab) => (
             <button
               key={tab.id}
@@ -258,9 +262,13 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
               <div className="grid grid-cols-2 gap-3.5">
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                 <span className="text-slate-500 block text-[10px]">Tempat, Tanggal Lahir</span>
-                <span className="font-bold text-slate-900 text-sm">{student.birthPlace || 'Karawang'}, {birthFormatted}</span>
+                {isReadOnly ? (
+                  <span className="font-bold text-slate-600 text-xs">Terlindungi (Privasi)</span>
+                ) : (
+                  <span className="font-bold text-slate-900 text-sm">{student.birthPlace || 'Karawang'}, {birthFormatted}</span>
+                )}
                 <span className="block text-[10px] text-blue-700 font-extrabold mt-0.5">
-                  {ageText} • Kelompok {student.classGroupId}
+                  {!isReadOnly && ageText ? `${ageText} • ` : ''}Kelompok {student.classGroupId}
                 </span>
               </div>
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
@@ -273,11 +281,14 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
               </div>
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                 <span className="text-slate-500 block text-[10px]">Nomor WhatsApp</span>
-                <span className="font-bold text-emerald-700 font-mono text-sm tabular-nums">{student.phone}</span>
+                <span className="font-bold text-emerald-700 font-mono text-sm tabular-nums">
+                  {isReadOnly ? 'Terlindungi (Privasi)' : student.phone}
+                </span>
               </div>
             </div>
 
             {/* Panel Status & Pengaturan Kata Sandi Portal (Khusus Admin) */}
+            {!isReadOnly && (
             <div className="mt-3.5 p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -289,7 +300,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                       Akses Portal Orang Tua / Siswa
                     </span>
                     <span className="text-[11px] text-slate-500">
-                      Status Sandi: {student.customPassword ? (
+                      Status Sandi: {(student.hasCustomPassword || Boolean(student.customPassword)) ? (
                         <span className="text-emerald-700 font-semibold">Telah Aktif (Password Khusus)</span>
                       ) : (
                         <span className="text-amber-700 font-semibold">Belum Diatur (Perlu Aktivasi Admin)</span>
@@ -310,7 +321,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                     className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-[11px] shadow-xs transition active:scale-95 flex items-center gap-1.5"
                   >
                     <KeyRound className="w-3.5 h-3.5" />
-                    <span>{student.customPassword ? 'Atur Ulang Sandi' : 'Aktivasi Sandi'}</span>
+                    <span>{(student.hasCustomPassword || Boolean(student.customPassword)) ? 'Atur Ulang Sandi' : 'Aktivasi Sandi'}</span>
                   </button>
                 )}
               </div>
@@ -403,6 +414,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                 </form>
               )}
             </div>
+            )}
           </>
         )}
 
@@ -530,7 +542,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
             </div>
           )}
 
-          {subtab === 'berkas' && (
+          {subtab === 'berkas' && !isReadOnly && (
             <div className="space-y-2">
               {[
                 { title: 'Kartu Keluarga (KK)', file: student.documents.kk },

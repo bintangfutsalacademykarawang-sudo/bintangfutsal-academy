@@ -68,6 +68,10 @@ export async function callBackendApi<T = any>(
     }
 
     if (!data) {
+      const trimmed = rawText.trim().toLowerCase();
+      if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+        throw new Error(`Endpoint ${endpoint} mengembalikan halaman HTML bukan JSON (HTTP ${response.status}). Pastikan server backend Express aktif atau muat ulang halaman.`);
+      }
       throw new Error(`Tanggapan dari backend tidak berupa format JSON yang valid (HTTP ${response.status}).`);
     }
 
@@ -76,6 +80,13 @@ export async function callBackendApi<T = any>(
     console.error(`[BackendApiAdapter] Error calling ${endpoint}:`, err);
     throw new Error(err.message || 'Koneksi ke backend staging gagal. Transaksi dibatalkan (Fail-Closed).');
   }
+}
+
+function assertTokenPresent(token: string | undefined, actionLabel: string): string {
+  if (!token || !token.trim()) {
+    throw new Error(`Token autentikasi Firebase wajib aktif untuk operasi ${actionLabel} (Fail-Closed).`);
+  }
+  return token.trim();
 }
 
 /**
@@ -90,15 +101,136 @@ export const backendApi = {
   loginParent: (phone: string, studentId?: string, password?: string) => 
     callBackendApi('/auth/login-parent', 'POST', { phone, studentId, password }),
 
+  switchParentStudent: (studentId: string, token: string) => {
+    const validToken = assertTokenPresent(token, 'beralih akun anak');
+    return callBackendApi('/parent/switch-student', 'POST', { studentId }, validToken);
+  },
+
   registerStudent: (payload: any, token?: string) => 
     callBackendApi('/students/register', 'POST', payload, token),
 
-  recordAttendance: (payload: any, token: string) => 
-    callBackendApi('/attendance/record', 'POST', payload, token),
+  registerStudentByAdmin: (payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'mendaftarkan siswa baru');
+    return callBackendApi('/admin/students/register', 'POST', payload, validToken);
+  },
 
-  payInvoice: (payload: any, token: string) => 
-    callBackendApi('/invoices/pay', 'POST', payload, token),
+  updateStudentByAdmin: (studentId: string, payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'pembaruan profil siswa');
+    return callBackendApi(`/admin/students/${encodeURIComponent(studentId.trim())}`, 'PUT', payload, validToken);
+  },
 
-  approvePaymentVerification: (payload: any, token: string) => 
-    callBackendApi('/payment-verifications/approve', 'POST', payload, token),
+  deleteStudentByAdmin: (studentId: string, token: string) => {
+    const validToken = assertTokenPresent(token, 'penghapusan arsip siswa');
+    return callBackendApi(`/admin/students/${encodeURIComponent(studentId.trim())}`, 'DELETE', undefined, validToken);
+  },
+
+  saveScheduleByAdmin: (payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'penyimpanan jadwal latihan');
+    return callBackendApi('/admin/schedules/save', 'POST', payload, validToken);
+  },
+
+  deleteScheduleByAdmin: (scheduleId: string, token: string) => {
+    const validToken = assertTokenPresent(token, 'penghapusan jadwal latihan');
+    return callBackendApi(`/admin/schedules/${encodeURIComponent(scheduleId.trim())}`, 'DELETE', undefined, validToken);
+  },
+
+  getCoachStudents: (token: string) => {
+    const validToken = assertTokenPresent(token, 'memuat daftar operasional siswa');
+    return callBackendApi('/coach/students', 'GET', undefined, validToken);
+  },
+
+  getCoachCoaches: (token: string) => {
+    const validToken = assertTokenPresent(token, 'memuat daftar operasional pelatih');
+    return callBackendApi('/coach/coaches', 'GET', undefined, validToken);
+  },
+
+  getAdminCoaches: (token: string) => {
+    const validToken = assertTokenPresent(token, 'memuat daftar pelatih');
+    return callBackendApi('/admin/coaches', 'GET', undefined, validToken);
+  },
+
+  saveCoachByAdmin: (payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'penyimpanan data pelatih');
+    return callBackendApi('/admin/coaches/save', 'POST', payload, validToken);
+  },
+
+  toggleCoachStatusByAdmin: (coachId: string, status: 'Aktif' | 'Non-Aktif', token: string) => {
+    const validToken = assertTokenPresent(token, 'pembaruan status pelatih');
+    return callBackendApi(
+      `/admin/coaches/${encodeURIComponent(coachId.trim())}/status`,
+      'POST',
+      { status },
+      validToken
+    );
+  },
+
+  recordAttendance: (payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'pencatatan presensi');
+    return callBackendApi('/attendance/record', 'POST', payload, validToken);
+  },
+
+  deleteAttendance: (attendanceId: string, token: string) => {
+    const validToken = assertTokenPresent(token, 'penghapusan presensi');
+    return callBackendApi(`/attendance/${encodeURIComponent(attendanceId.trim())}`, 'DELETE', undefined, validToken);
+  },
+
+  saveInvoice: (payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'penyimpanan tagihan');
+    return callBackendApi('/invoices/save', 'POST', payload, validToken);
+  },
+
+  batchCreateInvoices: (invoices: any[], token: string) => {
+    const validToken = assertTokenPresent(token, 'penerbitan tagihan massal');
+    return callBackendApi('/invoices/batch', 'POST', { invoices }, validToken);
+  },
+
+  deleteInvoice: (invoiceId: string, token: string) => {
+    const validToken = assertTokenPresent(token, 'penghapusan tagihan');
+    return callBackendApi(`/invoices/${encodeURIComponent(invoiceId.trim())}`, 'DELETE', undefined, validToken);
+  },
+
+  payInvoice: (payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'pembayaran tagihan');
+    return callBackendApi('/invoices/pay', 'POST', payload, validToken);
+  },
+
+  cancelInvoicePayment: (payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'pembatalan pembayaran tagihan');
+    return callBackendApi('/invoices/cancel-payment', 'POST', payload, validToken);
+  },
+
+  approvePaymentVerification: (payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'persetujuan verifikasi transfer');
+    return callBackendApi('/payment-verifications/approve', 'POST', payload, validToken);
+  },
+
+  rejectPaymentVerification: (payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'penolakan verifikasi transfer');
+    return callBackendApi('/payment-verifications/reject', 'POST', payload, validToken);
+  },
+
+  saveCashMutation: (payload: any, token: string) => {
+    const validToken = assertTokenPresent(token, 'pencatatan mutasi kas');
+    return callBackendApi('/cash-mutations', 'POST', payload, validToken);
+  },
+
+  deleteCashMutation: (mutationId: string, token: string) => {
+    const validToken = assertTokenPresent(token, 'penghapusan mutasi kas');
+    return callBackendApi(`/cash-mutations/${encodeURIComponent(mutationId.trim())}`, 'DELETE', undefined, validToken);
+  },
+
+  setStudentPassword: (studentId: string, password: string, staffName: string | undefined, token: string) => {
+    const validToken = assertTokenPresent(token, 'pengaturan kata sandi siswa');
+    return callBackendApi(`/students/${encodeURIComponent(studentId.trim())}/password`, 'POST', { password, staffName }, validToken);
+  },
+
+  changeParentStudentPassword: (studentId: string, currentPassword: string, newPassword: string, token: string) => {
+    const validToken = assertTokenPresent(token, 'pembaruan kata sandi portal');
+    return callBackendApi(
+      `/parent/students/${encodeURIComponent(studentId.trim())}/password`,
+      'POST',
+      { currentPassword, newPassword },
+      validToken
+    );
+  },
 };

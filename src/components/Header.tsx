@@ -82,7 +82,11 @@ export const Header: React.FC<HeaderProps> = ({
                     {currentUser.name}
                   </span>
                   <span className="text-[10px] text-blue-300">
-                    {currentUser.role === 'admin' ? 'Staff BFA' : `Wali: ${currentUser.studentName || 'Siswa'}`}
+                    {currentUser.role === 'admin'
+                      ? 'Staff BFA'
+                      : currentUser.role === 'coach'
+                        ? 'Pelatih BFA'
+                        : `Wali: ${currentUser.studentName || 'Siswa'}`}
                   </span>
                 </div>
               </div>
@@ -92,12 +96,18 @@ export const Header: React.FC<HeaderProps> = ({
             <div className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold ${
               role === 'admin' 
                 ? 'bg-blue-900/60 border-blue-600 text-amber-300' 
-                : 'bg-orange-950/60 border-orange-600 text-orange-300'
+                : role === 'coach'
+                  ? 'bg-emerald-950/60 border-emerald-600 text-emerald-300'
+                  : 'bg-orange-950/60 border-orange-600 text-orange-300'
             }`}>
               <Lock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
               <span className="text-[11px] text-slate-300 font-semibold hidden sm:inline">Mode:</span>
               <span className="text-xs font-black uppercase tracking-wider">
-                {role === 'admin' ? 'ADMIN (TERKUNCI)' : 'ORANG TUA (TERKUNCI)'}
+                {role === 'admin'
+                  ? 'ADMIN (TERKUNCI)'
+                  : role === 'coach'
+                    ? 'PELATIH (TERKUNCI)'
+                    : 'ORANG TUA (TERKUNCI)'}
               </span>
             </div>
 

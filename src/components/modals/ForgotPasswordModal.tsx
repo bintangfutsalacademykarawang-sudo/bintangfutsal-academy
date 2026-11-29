@@ -28,6 +28,8 @@ interface ForgotPasswordModalProps {
   onSuccess: (message: string) => void;
 }
 
+const ADMIN_WA_PHONE = (import.meta.env.VITE_ACADEMY_WA_PHONE || '6280000000000').trim();
+
 export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
   isOpen,
   students,
@@ -199,7 +201,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
                           setParentQuery(e.target.value);
                           if (candidateMatches.length > 0) setCandidateMatches([]);
                         }}
-                        placeholder="Contoh: BFA-001 atau 081283623727"
+                        placeholder="Contoh: BFA-001 atau 081234567890"
                         className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9.5 pr-3 py-2.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600 font-medium"
                       />
                     </div>
@@ -304,7 +306,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
 
                 {/* Action: Contact Admin via WhatsApp */}
                 <a
-                  href={`https://wa.me/6281399201983?text=${encodeURIComponent(
+                  href={`https://wa.me/${ADMIN_WA_PHONE}?text=${encodeURIComponent(
                     `Halo Admin BFA, saya orang tua/wali dari ananda ${matchedStudent.name} (${matchedStudent.id}). Mohon bantuan verifikasi dan pengaturan kata sandi akun BFA Hub kami.`
                   )}`}
                   target="_blank"
@@ -331,7 +333,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
                 Membutuhkan panduan aktivasi atau bantuan langsung?
               </span>
               <a
-                href="https://wa.me/6281399201983?text=Halo%20Admin%20BFA%2C%20saya%20membutuhkan%20bantuan%20pengaturan%20kata%20sandi%20portal%20BFA%20Hub."
+                href={`https://wa.me/${ADMIN_WA_PHONE}?text=Halo%20Admin%20BFA%2C%20saya%20membutuhkan%20bantuan%20pengaturan%20kata%20sandi%20portal%20BFA%20Hub.`}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 font-bold transition text-[11px]"
@@ -364,7 +366,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
             {/* Official Assistance Action */}
             <div className="space-y-2">
               <a
-                href={`https://wa.me/6281399201983?text=${encodeURIComponent(
+                href={`https://wa.me/${ADMIN_WA_PHONE}?text=${encodeURIComponent(
                   'Halo Pimpinan BFA, saya petugas staf/admin membutuhkan bantuan verifikasi dan pemulihan kredensial login portal manajemen BFA Hub.'
                 )}`}
                 target="_blank"

@@ -32,8 +32,8 @@ export const RegistrationSubmittedModal: React.FC<RegistrationSubmittedModalProp
 
   if (!isOpen || !student) return null;
 
-  const adminWaPhone = '6281399201983';
-  const adminWaDisplay = '0813-9920-1983';
+  const adminWaPhone = (import.meta.env.VITE_ACADEMY_WA_PHONE || '6280000000000').trim();
+  const adminWaDisplay = (import.meta.env.VITE_ACADEMY_WA_DISPLAY || '0800-0000-0000').trim();
 
   const generateWhatsAppMessage = () => {
     if (!student) return '';

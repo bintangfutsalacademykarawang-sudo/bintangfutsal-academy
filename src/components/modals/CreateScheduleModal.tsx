@@ -11,11 +11,8 @@ interface CreateScheduleModalProps {
 }
 
 const AVAILABLE_COACHES = [
-  'Coach Hendra',
-  'Coach Ilham',
-  'Coach Hanif',
-  'Coach Dani',
-  'Coach Sari',
+  'Pelatih 1',
+  'Pelatih 2',
 ];
 
 // Kelompok Umur lengkap dari U-3 sampai U-40
@@ -33,8 +30,8 @@ export const CreateScheduleModal: React.FC<CreateScheduleModalProps> = ({
   const [startTime, setStartTime] = useState('14:00');
   const [endTime, setEndTime] = useState('16:00');
   const [selectedKUs, setSelectedKUs] = useState<string[]>(['U-10']);
-  const [courtName, setCourtName] = useState('Bintang Futsal (Lap B)');
-  const [selectedCoaches, setSelectedCoaches] = useState<string[]>(['Coach Ilham', 'Coach Hanif']);
+  const [courtName, setCourtName] = useState('');
+  const [selectedCoaches, setSelectedCoaches] = useState<string[]>([]);
   const [customCoach, setCustomCoach] = useState('');
 
   // Sync state whenever scheduleToEdit or isOpen changes
@@ -58,8 +55,8 @@ export const CreateScheduleModal: React.FC<CreateScheduleModalProps> = ({
       setStartTime('14:00');
       setEndTime('16:00');
       setSelectedKUs(['U-10']);
-      setCourtName('Bintang Futsal (Lap B)');
-      setSelectedCoaches(['Coach Ilham', 'Coach Hanif']);
+      setCourtName('');
+      setSelectedCoaches([]);
     }
     setCustomCoach('');
   }, [scheduleToEdit, isOpen]);
@@ -236,7 +233,7 @@ export const CreateScheduleModal: React.FC<CreateScheduleModalProps> = ({
               required
               value={courtName}
               onChange={(e) => setCourtName(e.target.value)}
-              placeholder="Bintang Futsal (Lap B)"
+              placeholder="Contoh: Lapangan Futsal A"
               className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600 font-medium"
             />
           </div>

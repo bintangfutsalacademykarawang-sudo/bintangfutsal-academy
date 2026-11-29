@@ -190,13 +190,13 @@ export const exportFinancePDF = (
   doc.text('Admin Keuangan & Kas BFA', 30, sigY + 5, { align: 'center' });
   doc.setDrawColor(slateBorder[0], slateBorder[1], slateBorder[2]);
   doc.line(15, sigY + 28, 45, sigY + 28);
-  doc.text('Admin Sari', 30, sigY + 33, { align: 'center' });
+  doc.text('Admin Keuangan Akademi', 30, sigY + 33, { align: 'center' });
 
   // Right: Head Coach
   doc.text('Menyetujui:', 170, sigY, { align: 'center' });
   doc.text('Head Coach & Manajemen', 170, sigY + 5, { align: 'center' });
   doc.line(155, sigY + 28, 185, sigY + 28);
-  doc.text('Coach Hendra', 170, sigY + 33, { align: 'center' });
+  doc.text('Pengurus Keuangan Akademi', 170, sigY + 33, { align: 'center' });
 
   // Seal / Audit Stamp in center
   doc.setFillColor(236, 253, 245);

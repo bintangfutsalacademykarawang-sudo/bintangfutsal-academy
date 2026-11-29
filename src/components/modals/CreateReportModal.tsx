@@ -16,13 +16,15 @@ import {
   CheckCircle2, 
   Calendar, 
   Award,
-  Zap
+  Zap,
+  Lock
 } from 'lucide-react';
 
 interface CreateReportModalProps {
   isOpen: boolean;
   students: Student[];
   studentReports: Record<string, StudentReport>;
+  isRegistrationEnabled?: boolean;
   onClose: () => void;
   onSubmitExistingStudent: (
     studentId: string,
@@ -48,6 +50,7 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
   isOpen,
   students,
   studentReports,
+  isRegistrationEnabled = false,
   onClose,
   onSubmitExistingStudent,
   onSubmitNewStudent,
@@ -84,13 +87,16 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
   // Reset or initialize on open
   useEffect(() => {
     if (isOpen) {
+      if (!isRegistrationEnabled) {
+        setTabMode('existing');
+      }
       if (students.length > 0) {
         const firstId = students[0].id;
         setSelectedStudentId(firstId);
         loadStudentReportData(firstId);
       }
     }
-  }, [isOpen, students]);
+  }, [isOpen, students, isRegistrationEnabled]);
 
   if (!isOpen) return null;
 
@@ -175,7 +181,7 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (tabMode === 'existing') {
+    if (tabMode === 'existing' || !isRegistrationEnabled) {
       if (!selectedStudentId) return;
       onSubmitExistingStudent(
         selectedStudentId,
@@ -187,7 +193,6 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
       );
     } else {
       if (!name.trim() || !parentName.trim() || !phone.trim()) {
-        alert('Mohon lengkapi Nama Siswa, Nama Wali, dan Nomor WhatsApp!');
         return;
       }
 
@@ -224,7 +229,7 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
   const mentalItems = indicators.filter((i) => i.category === 'Mental');
 
   const selectedExistingStudent = students.find((s) => s.id === selectedStudentId);
-  const nextStudentId = getNextStudentId(students);
+  const nextStudentId = isRegistrationEnabled ? getNextStudentId(students) : 'TERKUNCI';
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
@@ -268,18 +273,28 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
             <span>Pilih Siswa Terdaftar</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setTabMode('new')}
-            className={`flex-1 py-2 px-3 rounded-xl font-extrabold text-xs transition flex items-center justify-center gap-2 border ${
-              tabMode === 'new'
-                ? 'bg-orange-600 border-orange-600 text-white shadow-sm'
-                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>+ Daftarkan Siswa Baru</span>
-          </button>
+          {isRegistrationEnabled ? (
+            <button
+              type="button"
+              onClick={() => setTabMode('new')}
+              className={`flex-1 py-2 px-3 rounded-xl font-extrabold text-xs transition flex items-center justify-center gap-2 border ${
+                tabMode === 'new'
+                  ? 'bg-orange-600 border-orange-600 text-white shadow-sm'
+                  : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>+ Daftarkan Siswa Baru</span>
+            </button>
+          ) : (
+            <div
+              title="Pendaftaran siswa baru dikunci sementara (REGISTRATION_DISABLED)"
+              className="flex-1 py-2 px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 border bg-amber-50 border-amber-200 text-amber-800 select-none"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Registrasi Baru Dikunci</span>
+            </div>
+          )}
         </div>
 
         {/* Form Body Scrollable */}

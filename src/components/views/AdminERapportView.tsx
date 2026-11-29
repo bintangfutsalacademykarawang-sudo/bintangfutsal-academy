@@ -49,6 +49,8 @@ interface AdminERapportViewProps {
   onOpenEditReportForStudent: (student: Student, currentIndicators: SkillIndicator[], currentNotes: string) => void;
   onShowToast?: (msg: string, type?: 'success' | 'warning' | 'info' | 'error') => void;
   isParentView?: boolean;
+  isRegistrationEnabled?: boolean;
+  isReadOnly?: boolean;
 }
 
 export const AdminERapportView: React.FC<AdminERapportViewProps> = ({
@@ -63,6 +65,8 @@ export const AdminERapportView: React.FC<AdminERapportViewProps> = ({
   onOpenEditReportForStudent,
   onShowToast,
   isParentView = false,
+  isRegistrationEnabled = false,
+  isReadOnly = false,
 }) => {
   // Selected student state for grading
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
@@ -241,8 +245,7 @@ Berikut laporan performa & evaluasi resmi atlet BFA:
 • *Nama Siswa*: ${activeStudent.name}
 • *ID Siswa*: ${activeStudent.id}
 • *Kelompok*: ${activeStudent.classGroupId} (#${activeStudent.jerseyNumber} - ${activeStudent.position})
-• *Tempat, Tgl Lahir*: ${activeStudent.birthPlace || 'Karawang'}, ${formatDateIndo(activeStudent.birthDate)}
-• *OVR Rating*: *${ovrRating}*
+${!isReadOnly ? `• *Tempat, Tgl Lahir*: ${activeStudent.birthPlace || 'Karawang'}, ${formatDateIndo(activeStudent.birthDate)}\n` : ''}• *OVR Rating*: *${ovrRating}*
 • *Kehadiran*: ${activeReport.attendancePercent || 100}% (${activeReport.totalSessions || 17} Sesi)
 
 *⚽ TEKNIK (SKILLS)*:
@@ -442,6 +445,10 @@ Official Performance Report • BFA Karawang
 
   // 3. Kirim ke WhatsApp (Hanya fungsi ini yang menghubungkan ke WhatsApp)
   const handleSendWhatsApp = async () => {
+    if (isReadOnly) {
+      onShowToast?.('Akses terbatas: fitur kirim WhatsApp wali murid hanya tersedia untuk Admin.', 'warning');
+      return;
+    }
     setIsExporting(true);
     const fileName = `Rapor_BFA_${activeStudent.name.replace(/\s+/g, '_')}_${activeStudent.classGroupId}.jpg`;
     const messageText = generateWhatsAppMessage();
@@ -673,18 +680,20 @@ Official Performance Report • BFA Karawang
           </button>
 
           {/* Kirim via WhatsApp with JPG Card */}
-          <button
-            onClick={handleSendWhatsApp}
-            disabled={isExporting}
-            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs flex items-center space-x-2 shadow-md shadow-emerald-600/25 transition active:scale-95 disabled:opacity-50"
-          >
-            {isExporting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <MessageCircle className="w-4 h-4" />
-            )}
-            <span>Kirim via WhatsApp (JPG)</span>
-          </button>
+          {!isReadOnly && (
+            <button
+              onClick={handleSendWhatsApp}
+              disabled={isExporting}
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs flex items-center space-x-2 shadow-md shadow-emerald-600/25 transition active:scale-95 disabled:opacity-50"
+            >
+              {isExporting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <MessageCircle className="w-4 h-4" />
+              )}
+              <span>Kirim via WhatsApp (JPG)</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -774,7 +783,9 @@ Official Performance Report • BFA Karawang
                   Posisi: <strong className="text-cyan-300">{activeStudent.position}</strong> • No. Jersey: <strong className="text-amber-400">#{activeStudent.jerseyNumber}</strong> • ID: <span className="font-mono text-slate-400">{activeStudent.id}</span>
                 </p>
                 <p className="text-[10px] text-slate-400 mt-0.5">
-                  Tempat, Tgl Lahir: {activeStudent.birthPlace || 'Karawang'}, {formatDateIndo(activeStudent.birthDate)}
+                  {!isReadOnly
+                    ? `Tempat, Tgl Lahir: ${activeStudent.birthPlace || 'Karawang'}, ${formatDateIndo(activeStudent.birthDate)}`
+                    : 'Tempat, Tgl Lahir: Terlindungi (Privasi)'}
                 </p>
               </div>
             </div>
@@ -1050,6 +1061,7 @@ Official Performance Report • BFA Karawang
         isOpen={isCreateReportModalOpen}
         students={students}
         studentReports={studentReports}
+        isRegistrationEnabled={isRegistrationEnabled}
         onClose={() => setIsCreateReportModalOpen(false)}
         onSubmitExistingStudent={(stId, inds, nts, evalDate, attPct, totSes) => {
           if (onSaveFullReportForStudent) {
@@ -1060,9 +1072,13 @@ Official Performance Report • BFA Karawang
           setSelectedStudentId(stId);
         }}
         onSubmitNewStudent={(stData, repData) => {
+          if (!isRegistrationEnabled) {
+            onShowToast?.('Pendaftaran siswa baru sedang dikunci sementara.', 'warning');
+            return;
+          }
           if (onAddNewStudentWithReport) {
             const newId = onAddNewStudentWithReport(stData, repData);
-            setSelectedStudentId(newId);
+            if (newId) setSelectedStudentId(newId);
           }
         }}
       />

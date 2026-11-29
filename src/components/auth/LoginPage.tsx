@@ -11,28 +11,36 @@ import {
   HelpCircle,
   UserPlus,
   Users,
-  X
+  X,
+  AlertCircle
 } from 'lucide-react';
 import { BFALogo } from '../common/BFALogo';
 import { ForgotPasswordModal } from '../modals/ForgotPasswordModal';
-import { normalizePhoneNumber, isValidIndonesianMobile, isExactPhoneMatch } from '../../utils/phoneUtils';
+import { normalizePhoneNumber, isValidIndonesianMobile } from '../../utils/phoneUtils';
+import { resolvedEnv } from '../../firebase';
 import { 
-  fetchSingleStudentById, 
-  fetchStudentsByPhone, 
-  isFirestoreQuotaError, 
-  isFirestoreOfflineError 
-} from '../../firebase';
-import { validateStudentPassword } from '../../utils/authUtils';
-import { signInWithBfaAdapter } from '../../firebase/authAdapter';
-import { signInWithCustomToken } from 'firebase/auth';
+  isBfaAdminUser, 
+  isBfaCoachUser,
+  resolveAdminDisplayName,
+  resolveCoachDisplayName 
+} from '../../firebase/authAdapter';
+import { signInWithCustomToken, signInWithEmailAndPassword, getIdTokenResult } from 'firebase/auth';
 import { auth } from '../../firebase';
 import { backendApi } from '../../services/backendApiAdapter';
 
+export interface AuthenticatedSiblingSummary {
+  id: string;
+  name: string;
+  classGroupId: string;
+  registrationStatus?: string;
+}
+
 interface LoginPageProps {
   students: Student[];
-  onLogin: (user: AuthUser, password?: string) => void;
+  onLogin: (user: AuthUser, password?: string, siblings?: AuthenticatedSiblingSummary[]) => void;
   onShowToast: (msg: string, type?: 'success' | 'warning' | 'info' | 'error') => void;
   onOpenRegister?: () => void;
+  isRegistrationEnabled?: boolean;
   prefilledIdentifier?: string;
   onResetStudentPassword?: (studentId: string, newPassword: string) => void;
   onResetAdminPassword?: (newPassword: string) => void;
@@ -50,6 +58,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onLogin,
   onShowToast,
   onOpenRegister,
+  isRegistrationEnabled = false,
   prefilledIdentifier = '',
   onResetStudentPassword,
   onResetAdminPassword,
@@ -83,6 +92,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     return '';
   });
 
+  const [parentPassword, setParentPassword] = useState('');
+  const [showParentPassword, setShowParentPassword] = useState(false);
+
   // Admin Form State
   const [adminUsername, setAdminUsername] = useState(() => {
     try { return localStorage.getItem('bfa_remembered_admin_user') || ''; } catch { return ''; }
@@ -92,178 +104,105 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
   const [rememberMe, setRememberMe] = useState(true);
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
-  const [candidateStudents, setCandidateStudents] = useState<Student[]>([]);
-  const [isSelectChildModalOpen, setIsSelectChildModalOpen] = useState(false);
   const [isVerifyingParent, setIsVerifyingParent] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
-  // Handle Parent Login Submission (Requires BOTH WhatsApp number AND Student ID matching the same student)
+  // Handle Parent Login Submission (NEW-M-02: Wajib Nomor WhatsApp + NIS; tanpa enumerasi saudara pra-autentikasi)
   const handleParentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isVerifyingParent) return;
+    setAuthError(null);
     const phoneInput = parentPhone.trim();
     const studentIdInput = parentStudentId.trim();
 
     if (!phoneInput || !studentIdInput) {
-      onShowToast('Wajib memasukkan Nomor WhatsApp terdaftar DAN ID Siswa (NIS).', 'warning');
+      const msg = 'Wajib memasukkan Nomor WhatsApp terdaftar dan ID Siswa (NIS).';
+      setAuthError(msg);
+      onShowToast(msg, 'warning');
       return;
     }
 
     const normalizedPhone = normalizePhoneNumber(phoneInput);
     if (!isValidIndonesianMobile(normalizedPhone)) {
-      onShowToast('Nomor WhatsApp tidak valid. Pastikan diawali 08... (minimal 10 digit).', 'warning');
+      const msg = 'Nomor WhatsApp tidak valid. Pastikan diawali 08... (minimal 10 digit).';
+      setAuthError(msg);
+      onShowToast(msg, 'warning');
       return;
     }
 
-    const cleanIdInput = studentIdInput.replace(/[\s-]/g, '').toUpperCase();
-
-    // 1. Find student by Student ID (local cache or Firestore fetch)
-    let matchedStudent: Student | null = null;
-    const foundLocalById = students.find(
-      (s) => s.id && (
-        s.id.trim().toUpperCase() === studentIdInput.toUpperCase() ||
-        s.id.replace(/[\s-]/g, '').toUpperCase() === cleanIdInput
-      )
-    );
-
-    if (foundLocalById) {
-      matchedStudent = foundLocalById;
-    } else {
-      setIsVerifyingParent(true);
-      try {
-        const directStudent = await fetchSingleStudentById(studentIdInput);
-        if (directStudent) {
-          matchedStudent = directStudent;
-        }
-      } catch (fetchErr: any) {
-        setIsVerifyingParent(false);
-        if (isFirestoreQuotaError(fetchErr)) {
-          onShowToast('Batas kuota harian cloud (Firestore) terlampaui. Silakan coba beberapa saat lagi.', 'warning');
-          return;
-        }
-        if (isFirestoreOfflineError(fetchErr)) {
-          onShowToast('Perangkat offline atau koneksi internet terputus.', 'warning');
-          return;
-        }
-        onShowToast(`Gagal memverifikasi ke database: ${fetchErr?.message || 'Gangguan koneksi'}.`, 'error');
-        return;
-      } finally {
-        setIsVerifyingParent(false);
-      }
-    }
-
-    if (!matchedStudent) {
-      onShowToast('ID Siswa (NIS) atau Nomor WhatsApp tidak cocok atau tidak ditemukan di database.', 'error');
-      return;
-    }
-
-    // 2. Strict check: Both WhatsApp AND Student ID must match the same student document
-    const isPhoneMatching = isExactPhoneMatch(matchedStudent.phone, normalizedPhone);
-    if (!isPhoneMatching) {
-      onShowToast('Nomor WhatsApp dan ID Siswa tidak cocok atau tidak terdaftar untuk siswa yang sama.', 'error');
-      return;
-    }
-
-    // 3. Registration status verification guard
-    if (matchedStudent.registrationStatus === 'MENUNGGU_VERIFIKASI') {
-      onShowToast('Pendaftaran Anda sedang menunggu verifikasi Admin BFA.', 'warning');
-      return;
-    }
-    if (matchedStudent.registrationStatus === 'DITOLAK') {
-      onShowToast('Pendaftaran Anda belum disetujui. Silakan hubungi Admin BFA.', 'error');
-      return;
-    }
-
-    if (rememberMe) {
-      try {
-        localStorage.setItem('bfa_remembered_parent_id', `${phoneInput}|${studentIdInput}`);
-      } catch {}
-    }
-
-    // Check if WhatsApp matches multiple siblings (Family account)
-    const siblings = students.filter(
-      (s) => isExactPhoneMatch(s.phone, normalizedPhone) &&
-             s.registrationStatus !== 'MENUNGGU_VERIFIKASI' &&
-             s.registrationStatus !== 'DITOLAK'
-    );
-
-    if (siblings.length > 1) {
-      setCandidateStudents(siblings);
-      setIsSelectChildModalOpen(true);
-      return;
-    }
-
-    // Successful login for single matched student via backend-validated Custom Token
+    setIsVerifyingParent(true);
     try {
-      const res = await backendApi.loginParent(phoneInput, matchedStudent.id);
+      const res = await backendApi.loginParent(
+        phoneInput,
+        studentIdInput,
+        parentPassword.trim() || undefined
+      );
+
       if (!res || !res.success) {
-        onShowToast(res?.error?.message || res?.message || 'Autentikasi gagal diverifikasi server.', 'error');
+        const msg = res?.error?.message || res?.message || 'Autentikasi gagal diverifikasi server.';
+        setAuthError(msg);
+        onShowToast(msg, 'error');
+        setIsVerifyingParent(false);
         return;
       }
+
       if (res.token) {
-        if (!res.token.startsWith('bfa_parent_token_')) {
+        if (res.token.startsWith('bfa_parent_token_')) {
+          if (!resolvedEnv.isEmulator) {
+            const msg = 'Token autentikasi sintetis ditolak pada runtime cloud. Hubungi admin untuk verifikasi konfigurasi backend.';
+            setAuthError(msg);
+            onShowToast(msg, 'error');
+            setIsVerifyingParent(false);
+            return;
+          }
+        } else {
           await signInWithCustomToken(auth, res.token);
         }
       } else {
-        onShowToast('Token otorisasi server tidak diterima.', 'error');
+        const msg = 'Token otorisasi server tidak diterima.';
+        setAuthError(msg);
+        onShowToast(msg, 'error');
+        setIsVerifyingParent(false);
         return;
       }
-    } catch (e: any) {
-      onShowToast(e?.message || 'Gagal memverifikasi autentikasi ke server.', 'error');
-      return;
-    }
 
-    onLogin({
-      role: 'parent',
-      name: matchedStudent.parentName || `Wali ${matchedStudent.name}`,
-      emailOrPhone: matchedStudent.phone,
-      studentId: matchedStudent.id,
-      studentName: matchedStudent.name,
-    });
-    onShowToast(`Selamat datang, ${matchedStudent.parentName || 'Orang Tua'}! Berhasil masuk ke portal ananda ${matchedStudent.name}.`, 'success');
+      if (rememberMe) {
+        try {
+          localStorage.setItem('bfa_remembered_parent_id', `${phoneInput}|${res.user?.studentId || studentIdInput}`);
+        } catch {}
+      }
+
+      const userData = res.user;
+      const verifiedSiblings: AuthenticatedSiblingSummary[] = Array.isArray(res.siblings)
+        ? res.siblings
+        : [];
+      const siblingIds: string[] = Array.isArray(userData?.claims?.studentIds)
+        ? userData.claims.studentIds
+        : verifiedSiblings.map((s) => s.id);
+
+      onLogin(
+        {
+          role: 'parent',
+          name: userData?.name || 'Orang Tua',
+          emailOrPhone: userData?.phone || phoneInput,
+          studentId: userData?.studentId,
+          studentName: userData?.studentName,
+          studentIds: siblingIds,
+        },
+        undefined,
+        verifiedSiblings
+      );
+      onShowToast(`Selamat datang, ${userData?.name || 'Orang Tua'}! Berhasil masuk ke portal ananda ${userData?.studentName || ''}.`, 'success');
+    } catch (e: any) {
+      const msg = e?.message || 'Gagal memverifikasi autentikasi ke server.';
+      setAuthError(msg);
+      onShowToast(msg, 'error');
+    } finally {
+      setIsVerifyingParent(false);
+    }
   };
 
-  const handleSelectChild = async (child: Student) => {
-    if (child.registrationStatus === 'MENUNGGU_VERIFIKASI') {
-      onShowToast('Pendaftaran Anda sedang menunggu verifikasi Admin BFA.', 'warning');
-      return;
-    }
-    if (child.registrationStatus === 'DITOLAK') {
-      onShowToast('Pendaftaran Anda belum disetujui. Silakan hubungi Admin BFA.', 'error');
-      return;
-    }
-
-    try {
-      const res = await backendApi.loginParent(child.phone || parentPhone, child.id);
-      if (!res || !res.success) {
-        onShowToast(res?.error?.message || res?.message || 'Gagal memvalidasi akun anak terpilih.', 'error');
-        return;
-      }
-      if (res.token) {
-        if (!res.token.startsWith('bfa_parent_token_')) {
-          await signInWithCustomToken(auth, res.token);
-        }
-      } else {
-        onShowToast('Token otorisasi server tidak diterima untuk siswa ini.', 'error');
-        return;
-      }
-    } catch (e: any) {
-      onShowToast(e?.message || 'Gagal memverifikasi autentikasi ke server.', 'error');
-      return;
-    }
-
-    setIsSelectChildModalOpen(false);
-    setCandidateStudents([]);
-    onLogin({
-      role: 'parent',
-      name: child.parentName || `Wali ${child.name}`,
-      emailOrPhone: child.phone,
-      studentId: child.id,
-      studentName: child.name,
-    });
-    onShowToast(`Selamat datang, ${child.parentName || 'Orang Tua'}! Berhasil masuk ke portal ananda ${child.name}.`, 'success');
-  };
-
-  // Handle Admin Login Submission via Firebase Auth
+  // Handle Admin Login Submission via Firebase Auth Client SDK
   const handleAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const user = adminUsername.trim();
@@ -279,26 +218,48 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     }
 
     try {
-      const session = await signInWithBfaAdapter({
-        identifier: user,
-        password: pass,
-        role: 'admin',
-      });
-      onLogin(session.authUser, session.token);
-      onShowToast(`Selamat datang, ${session.authUser.name}! Berhasil masuk ke portal manajemen BFA via Firebase Auth.`, 'success');
+      let adminEmail = user;
+      const cleanUser = user.toLowerCase();
+      if (cleanUser === 'admin') adminEmail = 'admin@bfahub.internal';
+      else if (!adminEmail.includes('@')) adminEmail = `${cleanUser}@bfahub.internal`;
+
+      const cred = await signInWithEmailAndPassword(auth, adminEmail, pass);
+      const idToken = await cred.user.getIdToken(true);
+      const tokenResult = await getIdTokenResult(cred.user, true);
+      const claims = tokenResult.claims;
+
+      const isAdmin = isBfaAdminUser(claims, cred.user);
+      const isCoach = isBfaCoachUser(claims, cred.user);
+      if (!isAdmin && !isCoach) {
+        throw new Error('Akses ditolak: Akun tidak memiliki otorisasi custom claims Admin atau Pelatih yang sah.');
+      }
+
+      const resolvedRole: Role = isAdmin ? 'admin' : 'coach';
+      const resolvedName = isAdmin
+        ? resolveAdminDisplayName(cred.user, adminUsername)
+        : resolveCoachDisplayName(cred.user, adminUsername);
+
+      const authUser: AuthUser = {
+        role: resolvedRole,
+        name: resolvedName,
+        emailOrPhone: cred.user.email || adminEmail,
+      };
+
+      onLogin(authUser, idToken);
+      onShowToast(
+        isAdmin
+          ? `Selamat datang, ${authUser.name}! Berhasil masuk ke portal manajemen BFA via Firebase Auth.`
+          : `Selamat datang, ${authUser.name}! Berhasil masuk ke portal Pelatih BFA.`,
+        'success'
+      );
     } catch (err: any) {
-      onShowToast(`Login Admin gagal: ${err.message || 'Kredensial salah atau akun belum terdaftar di Firebase Auth'}.`, 'error');
+      const msg = `Login Admin/Pelatih gagal: ${err.message || 'Kredensial salah atau akun belum terdaftar di Firebase Auth'}.`;
+      setAuthError(msg);
+      onShowToast(msg, 'error');
     }
   };
 
   const handleResetStudentPasswordInternal = (studentId: string, newPassword: string) => {
-    try {
-      const raw = localStorage.getItem('bfa_student_passwords');
-      const map = raw ? JSON.parse(raw) : {};
-      map[studentId] = newPassword;
-      localStorage.setItem('bfa_student_passwords', JSON.stringify(map));
-    } catch {}
-
     if (onResetStudentPassword) {
       onResetStudentPassword(studentId, newPassword);
     }
@@ -307,10 +268,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   };
 
   const handleResetAdminPasswordInternal = (newPassword: string) => {
-    try {
-      localStorage.setItem('bfa_custom_admin_password', newPassword);
-    } catch {}
-
     if (onResetAdminPassword) {
       onResetAdminPassword(newPassword);
     }
@@ -354,7 +311,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-2xl mb-6">
             <button
               type="button"
-              onClick={() => setActiveTab('parent')}
+              onClick={() => { setActiveTab('parent'); setAuthError(null); }}
               className={`py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 ${
                 activeTab === 'parent'
                   ? 'bg-white text-blue-950 shadow-sm'
@@ -366,7 +323,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('admin')}
+              onClick={() => { setActiveTab('admin'); setAuthError(null); }}
               className={`py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 ${
                 activeTab === 'admin'
                   ? 'bg-white text-blue-950 shadow-sm'
@@ -377,6 +334,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <span>Admin / Pelatih</span>
             </button>
           </div>
+
+          {authError && (
+            <div className="mb-4 p-3 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-2.5 text-xs text-rose-800">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="flex-1 leading-relaxed font-medium">{authError}</div>
+              <button
+                type="button"
+                onClick={() => setAuthError(null)}
+                className="text-rose-400 hover:text-rose-700 shrink-0"
+                aria-label="Tutup pesan error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {/* TAB 1: ORANG TUA / WALI LOGIN */}
           {activeTab === 'parent' && (
@@ -412,7 +384,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  ID Siswa / NIS (Contoh: BFA-001) *
+                  ID Siswa / NIS * (Contoh: BFA-001)
                 </label>
                 <div className="relative">
                   <Shield className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -426,7 +398,34 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   />
                 </div>
                 <span className="text-[10px] text-slate-400 mt-1 block">
-                  Masukkan NIS / ID Siswa ananda yang terdaftar di BFA.
+                  Wajib diisi. Untuk keluarga multi-anak, masukkan NIS salah satu ananda lalu beralih anak di dalam dashboard setelah masuk.
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Password Akun (Jika Diatur)
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type={showParentPassword ? 'text' : 'password'}
+                    value={parentPassword}
+                    onChange={(e) => setParentPassword(e.target.value)}
+                    placeholder="Kosongkan jika belum mengatur password"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9.5 pr-10 py-2.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowParentPassword(!showParentPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                    aria-label="Tampilkan atau sembunyikan password"
+                  >
+                    {showParentPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <span className="text-[10px] text-slate-400 mt-1 block">
+                  Wajib diisi apabila akun ananda memiliki password khusus.
                 </span>
               </div>
 
@@ -471,22 +470,36 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
               {onOpenRegister && (
                 <div className="pt-2 text-center border-t border-slate-100 mt-3">
-                  <div className="flex items-center justify-center gap-2 mb-2">
-                    <span className="text-[11px] text-slate-500 font-semibold">
-                      Belum memiliki akun siswa?
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenRegister}
-                    className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs shadow-md shadow-emerald-600/20 transition active:scale-95 flex items-center justify-center space-x-2 tracking-wide"
-                  >
-                    <UserPlus className="w-4 h-4 text-emerald-100" />
-                    <span>REGISTRASI NEW MEMBER</span>
-                  </button>
-                  <p className="text-[10px] text-slate-400 mt-1.5">
-                    Daftar siswa baru BFA Karawang secara online & otomatis terhubung ke sistem.
-                  </p>
+                  {isRegistrationEnabled ? (
+                    <>
+                      <div className="flex items-center justify-center gap-2 mb-2">
+                        <span className="text-[11px] text-slate-500 font-semibold">
+                          Belum memiliki akun siswa?
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenRegister}
+                        className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs shadow-md shadow-emerald-600/20 transition active:scale-95 flex items-center justify-center space-x-2 tracking-wide"
+                      >
+                        <UserPlus className="w-4 h-4 text-emerald-100" />
+                        <span>REGISTRASI NEW MEMBER</span>
+                      </button>
+                      <p className="text-[10px] text-slate-400 mt-1.5">
+                        Daftar siswa baru BFA Karawang secara online & otomatis terhubung ke sistem.
+                      </p>
+                    </>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-left space-y-1">
+                      <div className="flex items-center gap-1.5 text-amber-900 font-extrabold text-[11px]">
+                        <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                        <span>Pendaftaran Siswa Baru Dikunci Sementara</span>
+                      </div>
+                      <p className="text-[10px] text-amber-800 leading-relaxed">
+                        Pendaftaran online dinonaktifkan sementara hingga koneksi Firestore live dan counter NIS resmi diverifikasi. Login orang tua & portal siswa terdaftar tetap aktif normal.
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
             </form>
@@ -515,12 +528,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     required
                     value={adminUsername}
                     onChange={(e) => setAdminUsername(e.target.value)}
-                    placeholder="Contoh: admin, edysun, atau admin@bfa.my.id"
+                    placeholder="Contoh: admin atau admin@domain-akademi.id"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9.5 pr-3 py-2.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600 font-medium"
                   />
                 </div>
                 <span className="text-[10px] text-slate-400 mt-1 block">
-                  Gunakan "admin"/"edysun" (Admin 1) atau alamat email resmi (Admin 2) yang terdaftar di Firebase Auth.
+                  Gunakan username admin atau alamat email resmi yang terdaftar di Firebase Auth.
                 </span>
               </div>
 
@@ -602,91 +615,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         onResetAdminPassword={handleResetAdminPasswordInternal}
         onSuccess={(msg) => onShowToast(msg, 'success')}
       />
-
-      {/* Modal Pemilihan Siswa untuk 1 Nomor HP Banyak Anak (Family Account) */}
-      {isSelectChildModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 text-slate-800 shadow-2xl relative my-8 border border-slate-200">
-            <button
-              onClick={() => setIsSelectChildModalOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-800 p-1.5 rounded-xl hover:bg-slate-100 transition"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="text-center pb-4 border-b border-slate-100 mb-4">
-              <div className="w-12 h-12 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center mx-auto mb-2 font-bold shadow-xs">
-                <Users className="w-6 h-6" />
-              </div>
-              <h3 className="text-base font-black text-slate-900 tracking-tight">
-                Pilih Ananda untuk Membuka Dashboard
-              </h3>
-              <p className="text-xs text-slate-500 mt-1">
-                Nomor WhatsApp <strong className="text-blue-900 font-mono">{parentPhone}</strong> terdaftar untuk {candidateStudents.length} siswa di akademi BFA Karawang:
-              </p>
-            </div>
-
-            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-              {candidateStudents.map((child) => (
-                <div
-                  key={child.id}
-                  onClick={() => handleSelectChild(child)}
-                  className="p-3.5 bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 rounded-2xl cursor-pointer transition flex items-center justify-between gap-3 shadow-2xs group"
-                >
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={child.avatar}
-                      alt={child.name}
-                      className="w-12 h-12 rounded-xl object-cover border-2 border-orange-500 shrink-0"
-                    />
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-black text-slate-900 text-sm group-hover:text-blue-900">
-                          {child.name}
-                        </span>
-                        {child.nickname && (
-                          <span className="text-[10px] font-bold text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">
-                            {child.nickname}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5 font-medium">
-                        <span className="font-mono text-blue-800 font-bold">{child.id}</span>
-                        <span>•</span>
-                        <span className="bg-blue-600 text-white font-bold text-[10px] px-2 py-0.5 rounded-full">
-                          {child.classGroupId}
-                        </span>
-                        {child.position && (
-                          <>
-                            <span>•</span>
-                            <span>{child.position}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleSelectChild(child);
-                    }}
-                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-xs transition shrink-0 flex items-center gap-1"
-                  >
-                    <span>Pilih</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            <p className="text-[10px] text-slate-400 text-center mt-4">
-              Anda juga dapat beralih antar ananda kapan saja langsung dari header dashboard.
-            </p>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

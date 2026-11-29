@@ -600,7 +600,7 @@ export const AdminPaymentVerificationsView: React.FC<AdminPaymentVerificationsVi
                 onChange={(e) => setApprovalNote(e.target.value)}
                 placeholder={
                   (requestToApprove.paymentMethod || '').toLowerCase().includes('tunai')
-                    ? 'Contoh: Diterima oleh Coach Hendra di lapangan saat sesi latihan...'
+                    ? 'Contoh: Diterima oleh petugas di lapangan saat sesi latihan...'
                     : 'Contoh: Dana mutasi BCA terkonfirmasi via kasir...'
                 }
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"

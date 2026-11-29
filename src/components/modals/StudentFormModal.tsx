@@ -3,7 +3,7 @@ import { Student } from '../../types';
 import { calculateAgeAndGroup, CURRENT_SYSTEM_YEAR, ALL_KU_CATEGORIES } from '../../data/initialData';
 import { normalizePhoneNumber, isValidIndonesianMobile } from '../../utils/phoneUtils';
 import { compressImage } from '../../utils/imageCompressor';
-import { X, UserCheck, Camera, Image, FileUp, CheckCircle2, Check, Loader2, AlertCircle } from 'lucide-react';
+import { X, UserCheck, Camera, Image, FileUp, CheckCircle2, Check, Loader2, AlertCircle, Lock } from 'lucide-react';
 import { BFALogo } from '../common/BFALogo';
 
 interface StudentFormModalProps {
@@ -17,8 +17,9 @@ interface StudentFormModalProps {
     target: 'photo' | 'kk' | 'akte' | 'kia' | 'ijazah';
     timestamp: number;
   } | null;
-  nextStudentId?: string;
+  nextStudentId?: string | null;
   isParentRole?: boolean;
+  isRegistrationEnabled?: boolean;
 }
 
 export const StudentFormModal: React.FC<StudentFormModalProps> = ({
@@ -30,6 +31,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
   capturedItem,
   nextStudentId,
   isParentRole = false,
+  isRegistrationEnabled = false,
 }) => {
   const [name, setName] = useState('');
   const [nickname, setNickname] = useState('');
@@ -176,8 +178,13 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
     }
   };
 
+  const isRegistrationBlocked = !editStudent && !isRegistrationEnabled;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isRegistrationBlocked) {
+      return;
+    }
     const assignedId = editStudent?.id ? editStudent.id : undefined;
     const cleanPhone = normalizePhoneNumber(phone.trim());
     const finalAvatar = (avatar && avatar.trim() !== '' && !avatar.includes('unsplash.com'))
@@ -208,7 +215,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
     onClose();
   };
 
-  const assignedStudentId = editStudent?.id || nextStudentId || 'BFA-039';
+  const assignedStudentId = editStudent?.id || (isRegistrationBlocked ? 'TERKUNCI' : (nextStudentId || 'Menunggu Verifikasi Server'));
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
@@ -239,8 +246,24 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+          {isRegistrationBlocked && (
+            <div className="p-3 bg-amber-50 border border-amber-300 rounded-2xl text-amber-950 flex items-start gap-2.5">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-extrabold text-xs">Pendaftaran Siswa Baru Dikunci (REGISTRATION_DISABLED)</p>
+                <p className="text-[11px] text-amber-800 leading-relaxed">
+                  Pembuatan akun/dokumen siswa baru dinonaktifkan sementara hingga koneksi Firestore live dan counter NIS aktual terverifikasi operator.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Automatic ID Display Banner */}
-          <div className="p-3 bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-2xl flex items-center justify-between shadow-2xs">
+          <div className={`p-3 border rounded-2xl flex items-center justify-between shadow-2xs ${
+            isRegistrationBlocked
+              ? 'bg-slate-100 border-slate-300'
+              : 'bg-gradient-to-r from-blue-50 to-indigo-50 border-blue-200'
+          }`}>
             <div>
               <span className="text-[10px] font-extrabold text-blue-700 uppercase tracking-wider block">
                 Kode ID Atlet Akademi
@@ -250,11 +273,13 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
               </span>
             </div>
             <div className="text-right">
-              <span className="inline-flex items-center gap-1 bg-blue-600 text-white font-black text-[10px] px-2.5 py-1 rounded-full shadow-xs">
-                {editStudent ? 'ID Terdaftar' : '✓ Auto Nomor Server'}
+              <span className={`inline-flex items-center gap-1 font-black text-[10px] px-2.5 py-1 rounded-full shadow-xs ${
+                isRegistrationBlocked ? 'bg-amber-600 text-white' : 'bg-blue-600 text-white'
+              }`}>
+                {editStudent ? 'ID Terdaftar' : isRegistrationBlocked ? 'Terkunci (Fail-Closed)' : '✓ Auto Nomor Server'}
               </span>
               <p className="text-[9px] text-slate-500 mt-0.5">
-                {editStudent ? 'Nomor identitas atlet' : 'Nomor resmi dari Cloud Counter'}
+                {editStudent ? 'Nomor identitas atlet' : isRegistrationBlocked ? 'Menunggu verifikasi counter live' : 'Nomor resmi dari Cloud Counter'}
               </p>
             </div>
           </div>
@@ -509,7 +534,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                 required
                 value={parentName}
                 onChange={(e) => setParentName(e.target.value)}
-                placeholder="Contoh: Bpk. Bambang Supardi"
+                placeholder="Contoh: Nama Orang Tua / Wali"
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:border-blue-600 font-medium"
               />
             </div>
@@ -620,11 +645,12 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-6 py-2.5 bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 text-white font-black rounded-xl shadow-md shadow-orange-600/25 transition active:scale-95 text-xs"
+              disabled={isRegistrationBlocked || isCompressing}
+              className="px-6 py-2.5 bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black rounded-xl shadow-md shadow-orange-600/25 transition active:scale-95 text-xs"
             >
               {isParentRole
                 ? 'Simpan Perubahan Profil Ananda'
-                : (editStudent ? 'Simpan Perubahan Siswa' : 'Simpan Data Siswa')}
+                : (editStudent ? 'Simpan Perubahan Siswa' : isRegistrationBlocked ? 'Pendaftaran Dikunci' : 'Simpan Data Siswa')}
             </button>
           </div>
         </form>

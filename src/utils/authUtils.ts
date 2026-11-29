@@ -35,8 +35,13 @@ export function validateStudentPassword(
     return { isValid: false, reason: 'NO_CUSTOM_PASSWORD' };
   }
 
-  // Verifikasi pencocokan kata sandi khusus (case-insensitive)
-  if (cleanPass.toLowerCase() === customPass.trim().toLowerCase()) {
+  // Jangan pernah cocokkan hash scrypt sebagai string plaintext
+  if (customPass.trim().startsWith('scrypt$')) {
+    return { isValid: false, reason: 'INCORRECT_PASSWORD' };
+  }
+
+  // Verifikasi pencocokan kata sandi khusus (case-sensitive ketat, tanpa .toLowerCase())
+  if (cleanPass === customPass.trim()) {
     return { isValid: true, reason: 'MATCH' };
   }
 

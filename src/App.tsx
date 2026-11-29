@@ -37,11 +37,10 @@ import {
 } from './data/initialData';
 import { isExactPhoneMatch, isValidIndonesianMobile, normalizePhoneNumber } from './utils/phoneUtils';
 
-import { LoginPage } from './components/auth/LoginPage';
+import { LoginPage, AuthenticatedSiblingSummary } from './components/auth/LoginPage';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/Toast';
-import { AuthDiagnosticOverlay } from './components/modals/AuthDiagnosticOverlay';
 
 import { AdminDashboardView } from './components/views/AdminDashboardView';
 import { AdminRegistrationsView } from './components/views/AdminRegistrationsView';
@@ -54,7 +53,7 @@ import { AdminInvoicesView } from './components/views/AdminInvoicesView';
 import { AdminCoachesView } from './components/views/AdminCoachesView';
 import { AdminPaymentVerificationsView } from './components/views/AdminPaymentVerificationsView';
 import { Coach } from './types/coach';
-import { collection, doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { collection, onSnapshot } from 'firebase/firestore';
 
 import { ParentDashboardView } from './components/views/ParentDashboardView';
 import { ParentAttendanceView } from './components/views/ParentAttendanceView';
@@ -78,6 +77,7 @@ import {
   testFirestoreConnection,
   seedInitialFirestoreDataIfEmpty,
   saveStudentToFirestore,
+  hydrateStudentWithPii,
   approveStudentRegistration,
   rejectStudentRegistration,
   saveReportToFirestore,
@@ -110,8 +110,9 @@ import {
   getStudentsCount,
   FirestoreDiagnosticInfo,
   cleanForFirestore,
-  saveNewStudentWithAtomicCounter,
   peekNextStudentId,
+  isClientStudentRegistrationEnabled,
+  CLIENT_REGISTRATION_DISABLED_MESSAGE,
   subscribeToPaymentVerificationRequests,
   subscribeToStudentPaymentVerifications,
   approvePaymentVerificationTransaction,
@@ -125,6 +126,11 @@ import {
 import { signInWithCustomToken } from 'firebase/auth';
 import { backendApi } from './services/backendApiAdapter';
 import {
+  sanitizeStudentsForRole,
+  sanitizeStudentForClient,
+  sanitizeCoachForClient
+} from './utils/piiSanitizer';
+import {
   subscribeToBfaAuthState,
   signInWithBfaAdapter,
   signOutBfaAdapter
@@ -136,6 +142,11 @@ import {
   getBfaQuotaCooldownRemainingMinutes,
   getBfaQuotaLastErrorMessage
 } from './utils/quotaHelpers';
+import {
+  clearAllBfaClientCaches,
+  readScopedCache,
+  writeScopedCache
+} from './utils/sessionCache';
 
 export type AuthState = 'checking' | 'authenticated' | 'unauthenticated';
 
@@ -161,6 +172,7 @@ const getIsProductionWriteEnabled = (): boolean => {
 };
 
 const WRITE_ENABLED = getIsProductionWriteEnabled();
+const STUDENT_REGISTRATION_ENABLED = isClientStudentRegistrationEnabled();
 
 export default function App() {
   // Authentication session state managed via Firebase Auth Adapter:
@@ -169,29 +181,27 @@ export default function App() {
   const [authState, setAuthState] = useState<AuthState>('checking');
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
 
-  // Default role is derived safely from saved user session or defaults to 'admin'
-  // NEVER defaults to 'parent' blindly to prevent unintended redirect to Parent Portal during load
-  const [role, setRole] = useState<Role>(() => {
-    try {
-      const savedUser = localStorage.getItem('bfa_auth_user');
-      if (savedUser) {
-        const parsed = JSON.parse(savedUser);
-        if (parsed.role === 'admin') return 'admin';
-        if (parsed.role === 'parent') return 'parent';
-      }
-    } catch {}
-    return 'admin';
-  });
+  // Default role starts safely as 'admin' until verified by Firebase Auth (H-04: localStorage is NEVER auth proof)
+  const [role, setRole] = useState<Role>('admin');
+  const [currentRoute, setCurrentRoute] = useState<RouteId>('dashboard');
 
-  const [currentRoute, setCurrentRoute] = useState<RouteId>(() => {
-    try {
-      const savedRoute = localStorage.getItem('bfa_current_route');
-      if (savedRoute) return savedRoute as RouteId;
-    } catch {}
-    return 'dashboard';
-  });
+  // Authenticated post-login sibling summaries returned ONLY after verified Parent auth / switch-student (NEW-M-02)
+  const [authParentSiblings, setAuthParentSiblings] = useState<AuthenticatedSiblingSummary[]>([]);
 
-  // Subscribe to Firebase Auth session changes
+  // Helper untuk membersihkan seluruh state domain in-memory saat logout, switch akun, atau unauthenticated (H-03)
+  const clearInMemoryDomainState = () => {
+    setStudents([]);
+    setInvoices([]);
+    setCashMutations([]);
+    setAttendances([]);
+    setStudentReports({});
+    setCoaches([]);
+    setPaymentVerificationRequests([]);
+    setSchedules(INITIAL_SCHEDULES);
+    setAuthParentSiblings([]);
+  };
+
+  // Subscribe to Firebase Auth session changes (H-04: FAIL-CLOSED — tanpa pemulihan Parent dari localStorage)
   useEffect(() => {
     let isMounted = true;
 
@@ -204,67 +214,90 @@ export default function App() {
           setCurrentUser(session.authUser);
           setRole('admin');
           setAuthState('authenticated');
-          try {
-            localStorage.setItem('bfa_auth_user', JSON.stringify(session.authUser));
-            localStorage.setItem('bfa_active_role', 'admin');
-          } catch {}
+
+          // Hydrate scoped cache ONLY for this verified Admin identity
+          const cachedStudents = readScopedCache<Student[]>(session.authUser, 'students');
+          if (Array.isArray(cachedStudents) && cachedStudents.length > 0) {
+            setStudents(sanitizeStudentsList(cachedStudents).list);
+          }
+          const cachedInvoices = readScopedCache<Invoice[]>(session.authUser, 'invoices');
+          if (Array.isArray(cachedInvoices)) setInvoices(cachedInvoices);
+          const cachedMutations = readScopedCache<CashMutation[]>(session.authUser, 'cash_mutations');
+          if (Array.isArray(cachedMutations)) setCashMutations(cachedMutations);
+          const cachedAtt = readScopedCache<Attendance[]>(session.authUser, 'attendances');
+          if (Array.isArray(cachedAtt)) setAttendances(cachedAtt);
+          const cachedRep = readScopedCache<Record<string, StudentReport>>(session.authUser, 'student_reports');
+          if (cachedRep && typeof cachedRep === 'object') setStudentReports(cachedRep);
 
           // Ensure currentRoute is restored to an admin route, never stuck in a parent- route
           setCurrentRoute((prev) => {
             if (!prev || prev.startsWith('parent-')) {
-              try {
-                const savedRoute = localStorage.getItem('bfa_current_route');
-                if (savedRoute && !savedRoute.startsWith('parent-')) {
-                  return savedRoute as RouteId;
-                }
-              } catch {}
+              const savedRoute = readScopedCache<RouteId>(session.authUser, 'route');
+              if (savedRoute && !savedRoute.startsWith('parent-')) {
+                return savedRoute;
+              }
               return 'dashboard';
             }
             return prev;
           });
+        } else if (session.authUser.role === 'coach') {
+          // 1b. Firebase Auth has a verified Coach session (strictly restricted to coach modules, ZERO finance/PII cache)
+          const coachAllowedRoutes: RouteId[] = ['students', 'attendance', 'erapport', 'fingerprint'];
+          setInvoices([]);
+          setCashMutations([]);
+          setPaymentVerificationRequests([]);
+          setCurrentUser(session.authUser);
+          setRole('coach');
+          setAuthState('authenticated');
+
+          const cachedCoachStudents = readScopedCache<Student[]>(session.authUser, 'students');
+          setStudents(
+            Array.isArray(cachedCoachStudents)
+              ? sanitizeStudentsForRole(cachedCoachStudents, 'coach')
+              : []
+          );
+          const cachedAtt = readScopedCache<Attendance[]>(session.authUser, 'attendances');
+          if (Array.isArray(cachedAtt)) setAttendances(cachedAtt);
+          const cachedRep = readScopedCache<Record<string, StudentReport>>(session.authUser, 'student_reports');
+          if (cachedRep && typeof cachedRep === 'object') setStudentReports(cachedRep);
+
+          setCurrentRoute((prev) => {
+            if (prev && coachAllowedRoutes.includes(prev)) {
+              return prev;
+            }
+            const savedRoute = readScopedCache<RouteId>(session.authUser, 'route');
+            if (savedRoute && coachAllowedRoutes.includes(savedRoute)) {
+              return savedRoute;
+            }
+            return 'attendance';
+          });
         } else if (session.authUser.role === 'parent') {
           // 2. Firebase Auth has a verified Parent session (Custom Token with claims.role === 'parent')
+          setCashMutations([]);
+          setCoaches([]);
           setCurrentUser(session.authUser);
           setRole('parent');
           setAuthState('authenticated');
-          try {
-            localStorage.setItem('bfa_auth_user', JSON.stringify(session.authUser));
-            localStorage.setItem('bfa_parent_session', JSON.stringify(session.authUser));
-            localStorage.setItem('bfa_active_role', 'parent');
-          } catch {}
+
+          const cachedParentStudents = readScopedCache<Student[]>(session.authUser, 'students');
+          if (Array.isArray(cachedParentStudents)) setStudents(cachedParentStudents);
+          const cachedParentInvoices = readScopedCache<Invoice[]>(session.authUser, 'invoices');
+          if (Array.isArray(cachedParentInvoices)) setInvoices(cachedParentInvoices);
+          const cachedAtt = readScopedCache<Attendance[]>(session.authUser, 'attendances');
+          if (Array.isArray(cachedAtt)) setAttendances(cachedAtt);
+          const cachedRep = readScopedCache<Record<string, StudentReport>>(session.authUser, 'student_reports');
+          if (cachedRep && typeof cachedRep === 'object') setStudentReports(cachedRep);
+
           setCurrentRoute((prev) => (prev && prev.startsWith('parent-') ? prev : 'parent-dashboard'));
         }
       } else {
-        // 3. Firebase Auth session is not available or unverified.
-        // Check if there is an active verified Parent/Siswa session in localStorage.
-        let recoveredParent: AuthUser | null = null;
-        try {
-          const rawParent = localStorage.getItem('bfa_parent_session') || localStorage.getItem('bfa_auth_user');
-          if (rawParent) {
-            const parsed = JSON.parse(rawParent);
-            if (parsed && parsed.role === 'parent' && (parsed.studentId || parsed.emailOrPhone)) {
-              recoveredParent = parsed;
-            }
-          }
-        } catch {}
-
-        if (recoveredParent) {
-          // Recover verified Parent session
-          setCurrentUser(recoveredParent);
-          setRole('parent');
-          setAuthState('authenticated');
-          setCurrentRoute((prev) => (prev && prev.startsWith('parent-') ? prev : 'parent-dashboard'));
-        } else {
-          // No valid session for either role: return to login cleanly
-          setCurrentUser(null);
-          setRole('admin');
-          setAuthState('unauthenticated');
-          try {
-            localStorage.removeItem('bfa_auth_user');
-            localStorage.removeItem('bfa_parent_session');
-            localStorage.removeItem('bfa_active_role');
-          } catch {}
-        }
+        // 3. H-04 FAIL-CLOSED: Tanpa sesi Firebase Auth aktif, JANGAN pernah memulihkan sesi dari localStorage.
+        // Bersihkan seluruh cache domain & state in-memory agar tidak ada data tersisa pada perangkat bersama.
+        setCurrentUser(null);
+        setRole('admin');
+        setAuthState('unauthenticated');
+        clearAllBfaClientCaches();
+        clearInMemoryDomainState();
       }
     });
 
@@ -274,32 +307,14 @@ export default function App() {
     };
   }, []);
 
-  // Helper to inspect localStorage cached students
-  const getInitialStudentsCache = (): {
-    list: Student[];
-    isLegacyPartial: boolean; // only 10 initial students
-    cachedAt: string | null;
-  } => {
-    try {
-      const saved = localStorage.getItem('bfa_students');
-      const cachedAt = localStorage.getItem('bfa_students_cached_at');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const { list } = sanitizeStudentsList(parsed);
-          // Detect if this device cache contains only the 10 legacy initial students (BFA-001 to BFA-010)
-          const isLegacyPartial = list.length === 10 && list.every((s, idx) => s.id === `BFA-00${idx + 1}` || s.id === 'BFA-010');
-          return { list, isLegacyPartial, cachedAt };
-        }
-      }
-    } catch {}
-    return { list: [], isLegacyPartial: false, cachedAt: null };
-  };
+  // Application Data States (H-03: dimulai kosong sebelum autentikasi terverifikasi; cache hanya dimuat per role+identitas)
+  const [students, setStudents] = useState<Student[]>([]);
 
-  // Application Data States (Temporary local cache synchronized with Cloud Firestore)
-  const [students, setStudents] = useState<Student[]>(() => {
-    return getInitialStudentsCache().list;
-  });
+  // Least-privilege student projection for views & modals (Coach never receives student PII)
+  const visibleStudents = useMemo(
+    () => (role === 'coach' ? sanitizeStudentsForRole(students, 'coach') : students),
+    [students, role]
+  );
 
   // Find active student strictly matching current verified parent session
   const activeParentStudent = useMemo(() => {
@@ -339,40 +354,59 @@ export default function App() {
     return null;
   }, [currentUser, students]);
 
-  // List of all sibling students sharing the same verified parent phone
-  const parentSiblings = useMemo(() => {
-    if (!currentUser || currentUser.role !== 'parent' || !activeParentStudent?.phone) return [];
-    if (!isValidIndonesianMobile(activeParentStudent.phone)) return [];
-    return students.filter((s) => isExactPhoneMatch(s.phone, activeParentStudent.phone));
-  }, [currentUser, activeParentStudent, students]);
+  // List of all verified sibling students for the authenticated Parent session (NEW-M-02)
+  const parentSiblings = useMemo<Student[]>(() => {
+    if (!currentUser || currentUser.role !== 'parent') return [];
 
-  const [cashMutations, setCashMutations] = useState<CashMutation[]>(() => {
-    try {
-      const saved = localStorage.getItem('bfa_cash_mutations');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+    const byId = new Map<string, Student>();
+    const activePhone = activeParentStudent?.phone || currentUser.emailOrPhone || '';
 
-  const [schedules, setSchedules] = useState<TrainingSchedule[]>(() => {
-    try {
-      const resetKey = 'bfa_schedules_realtime_sync_v6';
-      if (!localStorage.getItem(resetKey)) {
-        localStorage.setItem(resetKey, 'true');
-        localStorage.setItem('bfa_training_schedules', JSON.stringify(INITIAL_SCHEDULES));
-        return INITIAL_SCHEDULES;
+    // 1. Include hydrated student docs sharing the same verified parent phone
+    if (activePhone && isValidIndonesianMobile(activePhone)) {
+      for (const s of students) {
+        if (s.id && isExactPhoneMatch(s.phone, activePhone)) {
+          byId.set(s.id.trim().toUpperCase(), s);
+        }
       }
-      const saved = localStorage.getItem('bfa_training_schedules');
-      return saved ? JSON.parse(saved) : INITIAL_SCHEDULES;
-    } catch {
-      return INITIAL_SCHEDULES;
+    } else if (activeParentStudent?.id) {
+      byId.set(activeParentStudent.id.trim().toUpperCase(), activeParentStudent);
     }
-  });
+
+    // 2. Merge authenticated sibling summaries from /api/auth/login-parent or /api/parent/switch-student
+    for (const sib of authParentSiblings) {
+      const key = String(sib.id || '').trim().toUpperCase();
+      if (!key || byId.has(key)) continue;
+      byId.set(key, {
+        id: sib.id,
+        name: sib.name,
+        classGroupId: sib.classGroupId,
+        gender: 'L',
+        position: '',
+        parentName: activeParentStudent?.parentName || currentUser.name,
+        phone: activePhone,
+        status: 'Aktif',
+        avatar: '',
+        birthPlace: '',
+        birthDate: '',
+        joinedDate: '',
+        jerseyNumber: 0,
+        documents: {},
+        registrationStatus: 'DISETUJUI',
+      });
+    }
+
+    return Array.from(byId.values());
+  }, [currentUser, activeParentStudent, students, authParentSiblings]);
+
+  const [cashMutations, setCashMutations] = useState<CashMutation[]>([]);
+
+  const [schedules, setSchedules] = useState<TrainingSchedule[]>(INITIAL_SCHEDULES);
 
   useEffect(() => {
-    try { localStorage.setItem('bfa_training_schedules', JSON.stringify(schedules)); } catch (e) { console.error(e); }
-  }, [schedules]);
+    if (authState === 'authenticated' && currentUser) {
+      writeScopedCache(currentUser, 'training_schedules', schedules);
+    }
+  }, [schedules, authState, currentUser]);
 
   // Auto-refresh tick every 60 seconds to update live schedule statuses without page reload
   const [, setStatusTick] = useState(0);
@@ -381,114 +415,47 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  const [invoices, setInvoices] = useState<Invoice[]>(() => {
-    try {
-      const resetKey = 'bfa_real_bookkeeping_wipe_all_v10';
-      if (!localStorage.getItem(resetKey)) {
-        localStorage.setItem(resetKey, 'true');
-        localStorage.setItem('bfa_invoices', JSON.stringify([]));
-        return [];
-      }
-      const saved = localStorage.getItem('bfa_invoices');
-      const parsed: Invoice[] = saved ? JSON.parse(saved) : [];
-      return parsed.filter((inv) => !inv.id.startsWith('INV-202609') && !inv.period?.includes('September'));
-    } catch {
-      return [];
-    }
-  });
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
 
-  const [attendances, setAttendances] = useState<Attendance[]>(() => {
-    try {
-      const resetKey = 'bfa_october_clean_reset_v5';
-      if (!localStorage.getItem(resetKey)) {
-        return [];
-      }
-      const saved = localStorage.getItem('bfa_attendances');
-      const parsed: Attendance[] = saved ? JSON.parse(saved) : [];
-      return parsed.filter((att) => !att.date.startsWith('2026-09') && !att.id.startsWith('ATT-202609'));
-    } catch {
-      return [];
-    }
-  });
+  const [attendances, setAttendances] = useState<Attendance[]>([]);
 
-  // Per-student E-Rapport reports (Semua default awal 0, tersimpan di localStorage & Firestore)
-  const [studentReports, setStudentReports] = useState<Record<string, StudentReport>>(() => {
-    try {
-      const resetKey = 'bfa_erapport_all_zero_v10';
-      if (!localStorage.getItem(resetKey)) {
-        localStorage.setItem(resetKey, 'true');
-        localStorage.setItem('bfa_student_reports', JSON.stringify(INITIAL_STUDENT_REPORTS));
-        return INITIAL_STUDENT_REPORTS;
-      }
-      const saved = localStorage.getItem('bfa_student_reports');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const cleaned: Record<string, StudentReport> = {};
-        for (const [id, rep] of Object.entries(parsed as Record<string, StudentReport>)) {
-          if (rep.evaluationDate === '2026-09-25' || rep.coachNotes?.includes('first touch')) {
-            cleaned[id] = createDefaultReport(id);
-          } else {
-            cleaned[id] = rep;
-          }
-        }
-        return cleaned;
-      }
-      return INITIAL_STUDENT_REPORTS;
-    } catch {
-      return INITIAL_STUDENT_REPORTS;
-    }
-  });
+  // Per-student E-Rapport reports (H-03: dimulai kosong sebelum autentikasi; dimuat per sesi terverifikasi)
+  const [studentReports, setStudentReports] = useState<Record<string, StudentReport>>({});
 
   const [registeredStudentId, setRegisteredStudentId] = useState<string>('');
 
-  // Coaches state (In Preview mode: simulated safely in memory / sessionStorage)
-  const [coaches, setCoaches] = useState<Coach[]>(() => {
-    try {
-      const sim = sessionStorage.getItem('bfa_coaches_sim');
-      return sim ? JSON.parse(sim) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Coaches state (dimuat setelah autentikasi sesuai peran: Admin via /api/admin/coaches, Coach via /api/coach/coaches)
+  const [coaches, setCoaches] = useState<Coach[]>([]);
 
-  // Automatically persist every update to localStorage so refreshing page keeps all data
-  // Safety guard: Never wipe 24 valid students in cache with an empty array or smaller partial cache!
+  // H-03: Persistensi cache HANYA setelah autentikasi aktif dengan kunci terisolasi per role + identitas
   useEffect(() => {
-    if (students.length > 0) {
-      try {
-        const existing = localStorage.getItem('bfa_students');
-        let existingLength = 0;
-        if (existing) {
-          try {
-            const parsed = JSON.parse(existing);
-            if (Array.isArray(parsed)) existingLength = parsed.length;
-          } catch {}
-        }
-        if (students.length >= existingLength) {
-          localStorage.setItem('bfa_students', JSON.stringify(students));
-          localStorage.setItem('bfa_students_cached_at', new Date().toLocaleTimeString('id-ID'));
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-  }, [students]);
+    if (authState !== 'authenticated' || !currentUser || students.length === 0) return;
+    const studentsToPersist =
+      currentUser.role === 'coach'
+        ? sanitizeStudentsForRole(students, 'coach')
+        : students;
+    writeScopedCache(currentUser, 'students', studentsToPersist);
+  }, [students, authState, currentUser]);
 
   useEffect(() => {
-    try { localStorage.setItem('bfa_cash_mutations', JSON.stringify(cashMutations)); } catch (e) { console.error(e); }
-  }, [cashMutations]);
+    if (authState !== 'authenticated' || !currentUser || currentUser.role !== 'admin') return;
+    writeScopedCache(currentUser, 'cash_mutations', cashMutations);
+  }, [cashMutations, authState, currentUser]);
 
   useEffect(() => {
-    try { localStorage.setItem('bfa_invoices', JSON.stringify(invoices)); } catch (e) { console.error(e); }
-  }, [invoices]);
+    if (authState !== 'authenticated' || !currentUser || currentUser.role === 'coach') return;
+    writeScopedCache(currentUser, 'invoices', invoices);
+  }, [invoices, authState, currentUser]);
 
   useEffect(() => {
-    try { localStorage.setItem('bfa_attendances', JSON.stringify(attendances)); } catch (e) { console.error(e); }
-  }, [attendances]);
+    if (authState !== 'authenticated' || !currentUser) return;
+    writeScopedCache(currentUser, 'attendances', attendances);
+  }, [attendances, authState, currentUser]);
 
   useEffect(() => {
-    try { localStorage.setItem('bfa_student_reports', JSON.stringify(studentReports)); } catch (e) { console.error(e); }
-  }, [studentReports]);
+    if (authState !== 'authenticated' || !currentUser) return;
+    writeScopedCache(currentUser, 'student_reports', studentReports);
+  }, [studentReports, authState, currentUser]);
 
   // Cloud synchronization status & diagnostics (safe, without secrets)
   const [cloudSyncStatus, setCloudSyncStatus] = useState<{
@@ -501,17 +468,16 @@ export default function App() {
     isPartialCache: boolean;
     errorMessage: string | null;
   }>(() => {
-    const { list, isLegacyPartial, cachedAt } = getInitialStudentsCache();
     const quotaActive = isBfaQuotaCooldownActive();
     const quotaMsg = quotaActive ? getBfaQuotaLastErrorMessage() : null;
     return {
       status: quotaActive ? 'error' : 'connecting',
-      source: list.length > 0 ? 'cache' : (quotaActive ? 'local_fallback' : 'server'),
-      docCount: list.length,
+      source: quotaActive ? 'local_fallback' : 'server',
+      docCount: 0,
       expectedCount: 24,
-      lastSynced: cachedAt,
+      lastSynced: null,
       isQuotaExhausted: quotaActive,
-      isPartialCache: isLegacyPartial,
+      isPartialCache: false,
       errorMessage: quotaMsg || (quotaActive ? 'Batas kuota harian Cloud Firestore terlampaui. Menampilkan data dari cache lokal (cooldown aktif).' : null),
     };
   });
@@ -541,7 +507,7 @@ export default function App() {
     }
 
     if (currentUser?.role === 'admin') {
-      // Admin: Query hitungan siswa via aggregation & pasang listener real-time daftar siswa
+      // Admin: Query hitungan siswa via aggregation & pasang listener real-time daftar siswa + hidrasi /private/pii
       getStudentsCount().then((count) => {
         if (typeof count === 'number' && count > 0) {
           setCloudSyncStatus((prev) => ({
@@ -553,29 +519,30 @@ export default function App() {
       });
 
       unsubStudents = subscribeToStudents(
-        (cloudStudents, meta) => {
+        async (cloudStudents, meta) => {
           if (cloudStudents && cloudStudents.length > 0) {
-            const { list: sanitized } = sanitizeStudentsList(cloudStudents);
-            setStudents(sanitized);
-            const isPartial = sanitized.length < 24;
+            const { list: sanitizedBase } = sanitizeStudentsList(cloudStudents);
+            // Hydrate isolated PII subdocuments for newly created/updated students whose root doc has no PII
+            const hydrated = await Promise.all(
+              sanitizedBase.map((st) =>
+                !st.phone && !st.birthDate ? hydrateStudentWithPii(st) : Promise.resolve(st)
+              )
+            );
+            setStudents(hydrated);
+            const isPartial = hydrated.length < 24;
             if (!meta.fromCache) {
               clearBfaQuotaCooldown();
             }
             setCloudSyncStatus((prev) => ({
               status: meta.fromCache ? 'connecting' : 'connected',
               source: meta.fromCache ? 'cache' : 'server',
-              docCount: sanitized.length,
-              expectedCount: prev.expectedCount || Math.max(sanitized.length, 24),
+              docCount: hydrated.length,
+              expectedCount: prev.expectedCount || Math.max(hydrated.length, 24),
               lastSynced: meta.timestamp,
               isQuotaExhausted: false,
               isPartialCache: isPartial,
               errorMessage: null,
             }));
-            try {
-              localStorage.setItem('bfa_students', JSON.stringify(sanitized));
-              localStorage.setItem('bfa_students_cached_at', meta.timestamp);
-              localStorage.setItem('bfa_students_cloud_synced', 'true');
-            } catch {}
           } else if (cloudStudents && cloudStudents.length === 0) {
             if (!meta.fromCache) {
               clearBfaQuotaCooldown();
@@ -600,7 +567,6 @@ export default function App() {
               } else {
                 userFriendlyMsg = 'Batas kuota harian Cloud Firestore terlampaui (resource-exhausted). Menampilkan cache lokal aman.';
               }
-              // Hubungkan setBfaQuotaCooldown HANYA ketika teridentifikasi RESOURCE_EXHAUSTED
               setBfaQuotaCooldown(userFriendlyMsg);
             } else {
               userFriendlyMsg = err?.message || 'Gagal tersambung ke database Firestore';
@@ -616,26 +582,60 @@ export default function App() {
           });
         }
       );
+    } else if (currentUser?.role === 'coach') {
+      // H-01: Coach TIDAK membaca koleksi root /students secara langsung di Firestore;
+      // memuat proyeksi operasional aman (ZERO PII) melalui Trusted Backend GET /api/coach/students.
+      let cancelled = false;
+      (async () => {
+        try {
+          const token = await auth.currentUser?.getIdToken();
+          if (!token || cancelled) return;
+          const res = await backendApi.getCoachStudents(token);
+          if (cancelled) return;
+          const rawList = Array.isArray(res?.students) ? (res.students as Student[]) : [];
+          const sanitized = sanitizeStudentsForRole(rawList, 'coach');
+          setStudents(sanitized);
+          setCloudSyncStatus((prev) => ({
+            ...prev,
+            status: 'connected',
+            source: 'server',
+            docCount: sanitized.length,
+            expectedCount: Math.max(sanitized.length, prev.expectedCount || 24),
+            lastSynced: new Date().toLocaleTimeString('id-ID'),
+            isQuotaExhausted: false,
+            isPartialCache: false,
+            errorMessage: null,
+          }));
+        } catch (err: any) {
+          if (cancelled) return;
+          console.warn('[Coach Safe Roster] Gagal memuat daftar operasional siswa:', err?.message || err);
+          setCloudSyncStatus((prev) => ({
+            ...prev,
+            status: 'error',
+            errorMessage: err?.message || 'Gagal memuat daftar operasional siswa dari server.',
+          }));
+        }
+      })();
+      unsubStudents = () => {
+        cancelled = true;
+      };
     } else if (currentUser?.role === 'parent' && currentUser.studentId) {
-      // Parent: Hanya memantau 1 dokumen anak resmi (menghemat 97% read Firestore)
+      // Parent: Hanya memantau 1 dokumen anak resmi (+ hidrasi /private/pii pemilik)
       const cleanStudentId = currentUser.studentId.trim();
       unsubStudents = subscribeToStudentDoc(
         cleanStudentId,
-        (childDoc, meta) => {
+        async (childDoc, meta) => {
           if (childDoc) {
+            const hydratedChild =
+              !childDoc.phone && !childDoc.birthDate ? await hydrateStudentWithPii(childDoc) : childDoc;
             if (!meta.fromCache) {
               clearBfaQuotaCooldown();
             }
             setStudents((prev) => {
-              const exists = prev.some((s) => s.id === childDoc.id);
-              const updated = exists
-                ? prev.map((s) => (s.id === childDoc.id ? childDoc : s))
-                : [...prev, childDoc];
-              try {
-                localStorage.setItem('bfa_students', JSON.stringify(updated));
-                localStorage.setItem('bfa_students_cached_at', meta.timestamp);
-              } catch {}
-              return updated;
+              const exists = prev.some((s) => s.id === hydratedChild.id);
+              return exists
+                ? prev.map((s) => (s.id === hydratedChild.id ? hydratedChild : s))
+                : [...prev, hydratedChild];
             });
             setCloudSyncStatus((prev) => ({
               ...prev,
@@ -651,7 +651,6 @@ export default function App() {
         (err, isQuota) => {
           if (isQuota) {
             const parentMsg = 'Batas kuota harian Cloud Firestore terlampaui. Menampilkan profil anak dari cache lokal.';
-            // Hubungkan setBfaQuotaCooldown HANYA ketika teridentifikasi RESOURCE_EXHAUSTED
             setBfaQuotaCooldown(parentMsg);
             setCloudSyncStatus((prev) => ({
               ...prev,
@@ -740,7 +739,9 @@ export default function App() {
   }, [authState, currentUser, currentUser?.role, currentRoute]);
 
   // Tahap 2: Stabilkan rute absensi untuk mencegah remount berulang antara dashboard dan absensi
-  const isAdminAttendanceRoute = currentUser?.role === 'admin' && ['dashboard', 'attendance', 'erapport', 'fingerprint'].includes(currentRoute);
+  const isAdminAttendanceRoute =
+    (currentUser?.role === 'admin' && ['dashboard', 'attendance', 'erapport', 'fingerprint'].includes(currentRoute)) ||
+    (currentUser?.role === 'coach' && ['attendance', 'erapport', 'fingerprint'].includes(currentRoute));
   const isParentAttendanceRoute = role === 'parent' && ['parent-dashboard', 'parent-attendance', 'parent-report'].includes(currentRoute);
 
   useEffect(() => {
@@ -799,7 +800,7 @@ export default function App() {
       return;
     }
 
-    if (role === 'admin' && currentRoute === 'erapport') {
+    if ((role === 'admin' || role === 'coach') && currentRoute === 'erapport') {
       unsub = subscribeToReports((cloudReports) => {
         if (cloudReports && Object.keys(cloudReports).length > 0) {
           const sanitized: Record<string, StudentReport> = {};
@@ -961,6 +962,33 @@ export default function App() {
     setCloudSyncStatus((prev) => ({ ...prev, status: 'connecting', errorMessage: null }));
     showToast('Menghubungi cloud server untuk sinkronisasi data siswa...', 'info');
 
+    if (currentUser?.role === 'coach') {
+      try {
+        const token = await auth.currentUser?.getIdToken();
+        if (!token) {
+          showToast('Sesi Firebase Auth tidak aktif. Silakan login ulang.', 'error');
+          return;
+        }
+        const res = await backendApi.getCoachStudents(token);
+        const sanitized = sanitizeStudentsForRole(Array.isArray(res?.students) ? res.students : [], 'coach');
+        setStudents(sanitized);
+        setCloudSyncStatus({
+          status: 'connected',
+          source: 'server',
+          docCount: sanitized.length,
+          expectedCount: Math.max(sanitized.length, 24),
+          lastSynced: new Date().toLocaleTimeString('id-ID'),
+          isQuotaExhausted: false,
+          isPartialCache: false,
+          errorMessage: null,
+        });
+        showToast(`✓ Sinkronisasi Operasional Berhasil! ${sanitized.length} data siswa aktif termuat.`, 'success');
+      } catch (err: any) {
+        showToast(err?.message || 'Gagal sinkronisasi daftar operasional siswa.', 'error');
+      }
+      return;
+    }
+
     const { students: freshStudents, meta, error, isQuotaExhausted } = await fetchStudentsDirectly();
     if (error || !freshStudents || freshStudents.length === 0) {
       let friendlyMsg = error || 'Tidak ada dokumen diterima dari server';
@@ -981,29 +1009,34 @@ export default function App() {
     } else {
       // Sukses terhubung ke server: bersihkan cooldown flag
       clearBfaQuotaCooldown();
-      const { list: sanitized } = sanitizeStudentsList(freshStudents);
-      setStudents(sanitized);
-      const isPartial = sanitized.length < 24;
+      const { list: sanitizedBase } = sanitizeStudentsList(freshStudents);
+      const hydrated = await Promise.all(
+        sanitizedBase.map((st) =>
+          !st.phone && !st.birthDate ? hydrateStudentWithPii(st) : Promise.resolve(st)
+        )
+      );
+      setStudents(hydrated);
+      const isPartial = hydrated.length < 24;
       setCloudSyncStatus({
         status: 'connected',
         source: meta.source,
-        docCount: sanitized.length,
+        docCount: hydrated.length,
         expectedCount: 24,
         lastSynced: meta.timestamp,
         isQuotaExhausted: false,
         isPartialCache: isPartial,
         errorMessage: null,
       });
-      try {
-        localStorage.setItem('bfa_students', JSON.stringify(sanitized));
-        localStorage.setItem('bfa_students_cached_at', meta.timestamp);
-      } catch {}
-      showToast(`✓ Sinkronisasi Cloud Berhasil! ${sanitized.length} data siswa aktif termuat.`, 'success');
+      showToast(`✓ Sinkronisasi Cloud Berhasil! ${hydrated.length} data siswa aktif termuat.`, 'success');
     }
   };
 
   // Auth Handlers
-  const handleLogin = async (user: AuthUser, password?: string) => {
+  const handleLogin = async (
+    user: AuthUser,
+    password?: string,
+    siblings?: AuthenticatedSiblingSummary[]
+  ) => {
     // Strict registration verification for parent portal access
     if (user.role === 'parent' && user.studentId) {
       const targetStudent = students.find((s) => s.id === user.studentId);
@@ -1031,26 +1064,30 @@ export default function App() {
           staffName: user.name,
         });
 
-        // Clear any temporary edit/detail/report states from previous accounts
+        // Clear any temporary edit/detail/report states & domain states from previous accounts
+        clearAllBfaClientCaches();
+        clearInMemoryDomainState();
         setStudentToEdit(null);
         setStudentForDetail(null);
         setEditingReportStudent(null);
         setInvoiceForReceipt(null);
         setCapturedCameraData(null);
 
+        if (user.role === 'parent' && Array.isArray(siblings) && siblings.length > 0) {
+          setAuthParentSiblings(siblings);
+        }
+
         setCurrentUser(session.authUser);
         setRole(session.authUser.role);
         setAuthState('authenticated');
-        try {
-          localStorage.setItem('bfa_auth_user', JSON.stringify(session.authUser));
-        } catch (e) {
-          console.error(e);
-        }
-        const nextRoute = session.authUser.role === 'admin' ? 'dashboard' : 'parent-dashboard';
+        const nextRoute: RouteId =
+          session.authUser.role === 'admin'
+            ? 'dashboard'
+            : session.authUser.role === 'coach'
+              ? 'attendance'
+              : 'parent-dashboard';
         setCurrentRoute(nextRoute);
-        try {
-          localStorage.setItem('bfa_current_route', nextRoute);
-        } catch {}
+        writeScopedCache(session.authUser, 'route', nextRoute);
         return;
       } catch (err: any) {
         console.error('[Auth Adapter] Sign-in failed:', err);
@@ -1059,66 +1096,77 @@ export default function App() {
       }
     }
 
-    // Fallback if not running emulator
+    // H-04 FAIL-CLOSED: Login non-emulator WAJIB memiliki sesi Firebase Auth aktif (auth.currentUser)
+    if (!auth.currentUser) {
+      showToast('Autentikasi ditolak: Sesi Firebase Auth resmi tidak aktif. Silakan login kembali.', 'error');
+      setCurrentUser(null);
+      setAuthState('unauthenticated');
+      clearAllBfaClientCaches();
+      clearInMemoryDomainState();
+      return;
+    }
+
+    // Bersihkan cache akun sebelumnya sebelum mengaktifkan akun baru (H-03)
+    clearAllBfaClientCaches();
+    clearInMemoryDomainState();
     setStudentToEdit(null);
     setStudentForDetail(null);
     setEditingReportStudent(null);
     setInvoiceForReceipt(null);
     setCapturedCameraData(null);
 
+    if (user.role === 'parent' && Array.isArray(siblings) && siblings.length > 0) {
+      setAuthParentSiblings(siblings);
+    }
+
     setCurrentUser(user);
     setRole(user.role);
     setAuthState('authenticated');
-    try {
-      localStorage.setItem('bfa_auth_user', JSON.stringify(user));
-      localStorage.setItem('bfa_active_role', user.role);
-      if (user.role === 'parent') {
-        localStorage.setItem('bfa_parent_session', JSON.stringify(user));
-      }
-    } catch (e) {
-      console.error(e);
-    }
-    const nextRoute = user.role === 'admin' ? 'dashboard' : 'parent-dashboard';
+    const nextRoute: RouteId =
+      user.role === 'admin'
+        ? 'dashboard'
+        : user.role === 'coach'
+          ? 'attendance'
+          : 'parent-dashboard';
     setCurrentRoute(nextRoute);
-    try {
-      localStorage.setItem('bfa_current_route', nextRoute);
-    } catch {}
+    writeScopedCache(user, 'route', nextRoute);
   };
 
   // Realtime Session Authorization Guard:
   // If an active session belongs to a student whose registration is pending or rejected,
-  // immediately revoke the session and purge localStorage.
+  // immediately revoke the session and purge all caches.
   useEffect(() => {
     if (currentUser?.role === 'parent' && currentUser.studentId && students.length > 0) {
       const st = students.find((s) => s.id === currentUser.studentId);
       if (st) {
         if (st.registrationStatus === 'MENUNGGU_VERIFIKASI') {
           setCurrentUser(null);
-          try {
-            localStorage.removeItem('bfa_auth_user');
-            localStorage.removeItem('bfa_parent_session');
-          } catch {}
+          setAuthState('unauthenticated');
+          clearAllBfaClientCaches();
+          clearInMemoryDomainState();
+          signOutBfaAdapter().catch(() => {});
           showToast('Pendaftaran Anda sedang menunggu verifikasi Admin BFA.', 'warning');
         } else if (st.registrationStatus === 'DITOLAK') {
           setCurrentUser(null);
-          try {
-            localStorage.removeItem('bfa_auth_user');
-            localStorage.removeItem('bfa_parent_session');
-          } catch {}
+          setAuthState('unauthenticated');
+          clearAllBfaClientCaches();
+          clearInMemoryDomainState();
+          signOutBfaAdapter().catch(() => {});
           showToast('Pendaftaran Anda belum disetujui. Silakan hubungi Admin BFA.', 'error');
         }
       }
     }
   }, [students, currentUser]);
 
-  // Logout is the only official way to switch account / role as requested
+  // Logout is the only official way to switch account / role as requested (H-03: purge ALL caches & states)
   const handleLogout = async () => {
-    const isParentLogout = currentUser?.role === 'parent';
     try {
       await signOutBfaAdapter();
     } catch (e) {
       console.warn('[Auth Adapter] Sign out notice:', e);
     }
+    clearAllBfaClientCaches();
+    clearInMemoryDomainState();
     setCurrentUser(null);
     setAuthState('unauthenticated');
     setRole('admin');
@@ -1128,26 +1176,24 @@ export default function App() {
     setEditingReportStudent(null);
     setInvoiceForReceipt(null);
     setCapturedCameraData(null);
-    try {
-      localStorage.removeItem('bfa_auth_user');
-      localStorage.removeItem('bfa_active_role');
-      localStorage.removeItem('bfa_current_route');
-      if (isParentLogout) {
-        localStorage.removeItem('bfa_parent_session');
-      }
-      sessionStorage.clear();
-    } catch (e) {
-      console.error(e);
-    }
     showToast('Anda telah keluar dari sesi BFA HUB. Silakan login kembali.', 'info');
   };
 
   const handleNavigate = (route: RouteId) => {
-    // Route guard: akun orang tua tidak diizinkan membuka modul manajemen admin
+    // Route guard: akun orang tua tidak diizinkan membuka modul manajemen admin/pelatih
     if (currentUser?.role === 'parent' && !route.startsWith('parent-')) {
       setCurrentRoute('parent-dashboard');
       showToast('Akses ditolak: Portal Orang Tua tidak memiliki izin membuka modul manajemen admin.', 'warning');
       return;
+    }
+    // Route guard: akun pelatih dibatasi hanya ke modul siswa (read-only), absensi, e-rapport, & fingerprint
+    if (currentUser?.role === 'coach') {
+      const coachAllowedRoutes: RouteId[] = ['students', 'attendance', 'erapport', 'fingerprint'];
+      if (!coachAllowedRoutes.includes(route)) {
+        setCurrentRoute('attendance');
+        showToast('Akses terbatas: Pelatih hanya dapat mengakses modul Absensi, Data Siswa (lihat), E-Rapport, dan Fingerprint.', 'warning');
+        return;
+      }
     }
     // Route guard: akun admin tidak diarahkan ke rute parent kecuali melalui simulasi eksplisit
     if (currentUser?.role === 'admin' && route.startsWith('parent-')) {
@@ -1155,9 +1201,9 @@ export default function App() {
       return;
     }
     setCurrentRoute(route);
-    try {
-      localStorage.setItem('bfa_current_route', route);
-    } catch {}
+    if (currentUser) {
+      writeScopedCache(currentUser, 'route', route);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1189,20 +1235,26 @@ export default function App() {
   const [newlyRegisteredStudent, setNewlyRegisteredStudent] = useState<Student | null>(null);
   const [isNewStudentBarcodeOpen, setIsNewStudentBarcodeOpen] = useState(false);
   const [isRegistrationSubmittedOpen, setIsRegistrationSubmittedOpen] = useState(false);
-  const [candidateNextId, setCandidateNextId] = useState<string>('BFA-039');
+  const [candidateNextId, setCandidateNextId] = useState<string | null>(null);
 
-  // On-demand fetch of candidate preview ID only when opening form to add a new student
+  // On-demand fetch of candidate preview ID only when registration is enabled and form opens
   const handleOpenAddStudent = () => {
+    if (!isClientStudentRegistrationEnabled()) {
+      showToast(CLIENT_REGISTRATION_DISABLED_MESSAGE, 'warning');
+      return;
+    }
     setStudentToEdit(null);
+    setCandidateNextId(null);
     setIsStudentFormOpen(true);
     peekNextStudentId().then((id) => {
-      if (id) setCandidateNextId(id);
+      setCandidateNextId(id);
     });
   };
 
   // Lifecycle-scoped listener for Training Schedules: Active only when viewing schedule-related routes or modals
   const isScheduleActive =
     (currentUser?.role === 'admin' && (['dashboard', 'attendance'].includes(currentRoute) || isFingerprintOpen || isCreateScheduleOpen)) ||
+    (currentUser?.role === 'coach' && (currentRoute === 'attendance' || isFingerprintOpen || isCreateScheduleOpen)) ||
     (role === 'parent' && ['parent-dashboard', 'parent-attendance'].includes(currentRoute));
 
   useEffect(() => {
@@ -1233,12 +1285,50 @@ export default function App() {
     };
   }, [authState, currentUser, isScheduleActive]);
 
-  // Persistent listener for Coaches: Active whenever an admin is authenticated
+  // Coaches loader (H-01):
+  // - Admin: loads hydrated coaches via GET /api/admin/coaches (including /private/contact) + live listener fallback
+  // - Coach: loads safe non-PII projection via GET /api/coach/coaches (no phone/licenseNumber)
   useEffect(() => {
-    // Strict Auth Guard: Never trigger Firestore queries or listeners until Firebase Auth session is verified
-    if (authState !== 'authenticated' || !currentUser || currentUser.role !== 'admin') {
+    if (authState !== 'authenticated' || !currentUser) {
       return;
     }
+
+    if (currentUser.role === 'coach') {
+      let cancelled = false;
+      (async () => {
+        try {
+          const token = await auth.currentUser?.getIdToken();
+          if (!token || cancelled) return;
+          const res = await backendApi.getCoachCoaches(token);
+          if (!cancelled && Array.isArray(res?.coaches)) {
+            setCoaches(res.coaches.map((c: Coach) => sanitizeCoachForClient(c, 'coach')));
+          }
+        } catch (err) {
+          console.warn('[Coach Safe List] Gagal memuat daftar pelatih:', err);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (currentUser.role !== 'admin') {
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await auth.currentUser?.getIdToken();
+        if (!token || cancelled) return;
+        const res = await backendApi.getAdminCoaches(token);
+        if (!cancelled && Array.isArray(res?.coaches) && res.coaches.length > 0) {
+          setCoaches(res.coaches);
+        }
+      } catch (err) {
+        console.warn('[Admin Coaches API] Fallback ke listener koleksi coaches:', err);
+      }
+    })();
 
     try {
       const coachesCol = collection(db, 'coaches');
@@ -1254,10 +1344,17 @@ export default function App() {
           });
           loaded.sort((a, b) => a.id.localeCompare(b.id));
           if (loaded.length > 0) {
-            setCoaches(loaded);
-            try {
-              sessionStorage.setItem('bfa_coaches_sim', JSON.stringify(loaded));
-            } catch {}
+            setCoaches((prev) => {
+              const prevById = new Map(prev.map((c) => [c.id, c]));
+              return loaded.map((c) => {
+                const existing = prevById.get(c.id);
+                return {
+                  ...c,
+                  phone: c.phone || existing?.phone || '',
+                  licenseNumber: c.licenseNumber ?? existing?.licenseNumber,
+                };
+              });
+            });
           }
         },
         (error) => {
@@ -1266,16 +1363,19 @@ export default function App() {
       );
 
       return () => {
+        cancelled = true;
         unsubscribe();
       };
     } catch (err) {
       console.warn('[Firestore] coaches subscription error:', err);
+      return () => {
+        cancelled = true;
+      };
     }
   }, [authState, currentUser, currentUser?.role]);
 
-  // Coach Management Handlers (Safety Guard: WRITE_ENABLED = false by default in Preview)
+  // Coach Management Handlers (H-01: routed through Trusted Backend to isolate phone/licenseNumber)
   const handleSaveCoach = async (coachData: Coach) => {
-    // 1. Preview Mode: Isolate to in-memory state and sessionStorage without touching Firestore
     if (!WRITE_ENABLED) {
       setCoaches((prev) => {
         const idx = prev.findIndex((c) => c.id === coachData.id);
@@ -1286,15 +1386,6 @@ export default function App() {
         }
         return [...prev, coachData];
       });
-
-      try {
-        const currentSim = JSON.parse(sessionStorage.getItem('bfa_coaches_sim') || '[]');
-        const idx = currentSim.findIndex((c: Coach) => c.id === coachData.id);
-        if (idx >= 0) currentSim[idx] = coachData;
-        else currentSim.push(coachData);
-        sessionStorage.setItem('bfa_coaches_sim', JSON.stringify(currentSim));
-      } catch {}
-
       showToast(
         `Data ${coachData.name} tersimpan di memori sesi (Mode Preview: Cloud write dinonaktifkan)`,
         'info'
@@ -1302,34 +1393,33 @@ export default function App() {
       return;
     }
 
-    // 2. Production Mode: Write to Firestore first with sanitized payload
     try {
-      // Production Safety Guard: Never write base64/data URL strings to Firestore documents
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) {
+        throw new Error('Sesi Firebase Auth Admin tidak aktif. Silakan login kembali.');
+      }
       const cleanPayload: Partial<Coach> = { ...coachData };
       if (cleanPayload.photoUrl && cleanPayload.photoUrl.startsWith('data:')) {
         delete cleanPayload.photoUrl;
       }
 
-      // Remove all undefined properties recursively so Firestore setDoc never throws 'Unsupported field value: undefined'
       const sanitizedPayload = cleanForFirestore(cleanPayload);
+      const res = await backendApi.saveCoachByAdmin(sanitizedPayload, token);
+      const savedCoach: Coach = res?.coach || coachData;
 
-      const docRef = doc(db, 'coaches', coachData.id);
-      await setDoc(docRef, sanitizedPayload, { merge: true });
-
-      // Update local state only after successful Firestore write
       setCoaches((prev) => {
-        const idx = prev.findIndex((c) => c.id === coachData.id);
+        const idx = prev.findIndex((c) => c.id === savedCoach.id);
         if (idx >= 0) {
           const next = [...prev];
-          next[idx] = coachData;
+          next[idx] = savedCoach;
           return next;
         }
-        return [...prev, coachData];
+        return [...prev, savedCoach];
       });
 
-      showToast(`Data pelatih ${coachData.name} berhasil disimpan ke database.`, 'success');
+      showToast(`Data pelatih ${savedCoach.name} berhasil disimpan ke database.`, 'success');
     } catch (err: any) {
-      console.error('[Firestore] Gagal menyimpan pelatih ke cloud:', err);
+      console.error('[Backend] Gagal menyimpan pelatih:', err);
       showToast(`Gagal menyimpan pelatih ke cloud: ${err?.message || 'Error koneksi database'}`, 'error');
     }
   };
@@ -1341,19 +1431,8 @@ export default function App() {
 
     const updatedCoach: Coach = { ...targetCoach, status: newStatus };
 
-    // 1. Preview Mode: Update in-memory state and sessionStorage only
     if (!WRITE_ENABLED) {
       setCoaches((prev) => prev.map((c) => (c.id === coachId ? updatedCoach : c)));
-
-      try {
-        const currentSim = JSON.parse(sessionStorage.getItem('bfa_coaches_sim') || '[]');
-        const idx = currentSim.findIndex((c: Coach) => c.id === coachId);
-        if (idx >= 0) {
-          currentSim[idx] = updatedCoach;
-          sessionStorage.setItem('bfa_coaches_sim', JSON.stringify(currentSim));
-        }
-      } catch {}
-
       showToast(
         `Status ${targetCoach.name} diubah menjadi "${newStatus}" (Mode Preview: Cloud write dinonaktifkan)`,
         'info'
@@ -1361,17 +1440,16 @@ export default function App() {
       return;
     }
 
-    // 2. Production Mode: Write status update to Firestore first
     try {
-      const docRef = doc(db, 'coaches', coachId);
-      await setDoc(docRef, { status: newStatus }, { merge: true });
-
-      // Update state only after successful write
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) {
+        throw new Error('Sesi Firebase Auth Admin tidak aktif. Silakan login kembali.');
+      }
+      await backendApi.toggleCoachStatusByAdmin(coachId, newStatus, token);
       setCoaches((prev) => prev.map((c) => (c.id === coachId ? updatedCoach : c)));
-
       showToast(`Status pelatih ${targetCoach.name} diubah menjadi "${newStatus}".`, 'success');
     } catch (err: any) {
-      console.error('[Firestore] Gagal memperbarui status pelatih di cloud:', err);
+      console.error('[Backend] Gagal memperbarui status pelatih:', err);
       showToast(`Gagal memperbarui status pelatih: ${err?.message || 'Error koneksi database'}`, 'error');
     }
   };
@@ -1415,76 +1493,85 @@ export default function App() {
     }
   };
 
-  // Update Student Photo Handler
-  const handleUpdateStudentPhoto = (studentId: string, newPhotoUrl: string) => {
-    setStudents((prev) => {
-      const updated = prev.map((s) => (s.id === studentId ? { ...s, avatar: newPhotoUrl } : s));
-      try {
-        localStorage.setItem('bfa_students', JSON.stringify(updated));
-      } catch (e) {
-        console.error(e);
-      }
-      const target = updated.find((s) => s.id === studentId);
-      if (target) {
-        saveStudentToFirestore(target).catch((e) => console.warn('Firestore student photo sync:', e));
-      }
-      return updated;
-    });
-    showToast('Foto profil ananda berhasil diperbarui!', 'success');
-  };
+  // Parent profile/photo updates are Admin-only via StudentFormModal (blocked for Parent by Firestore Rules)
 
-  // Schedule Operations (Add / Edit / Delete)
+  // Schedule Operations (Admin-only via Trusted Backend — NEW-H-01)
   const [scheduleToEdit, setScheduleToEdit] = useState<TrainingSchedule | null>(null);
 
-  const handleSaveSchedule = (scheduleData: Omit<TrainingSchedule, 'id'>, editId?: string) => {
-    if (editId) {
-      const updated: TrainingSchedule = { ...scheduleData, id: editId };
-      setSchedules((prev) =>
-        prev.map((s) => (s.id === editId ? updated : s))
-      );
-      saveScheduleToFirestore(updated).catch((e) => console.warn('Firestore schedule save error:', e));
+  const handleSaveSchedule = async (scheduleData: Omit<TrainingSchedule, 'id'>, editId?: string) => {
+    if (currentUser?.role !== 'admin') {
+      showToast('Akses ditolak: Hanya Admin yang berhak membuat atau mengubah jadwal latihan.', 'warning');
+      return;
+    }
+
+    const targetSchedule: TrainingSchedule = editId
+      ? { ...scheduleData, id: editId }
+      : {
+          id: `SCH-${scheduleData.date.replace(/-/g, '')}-${String(schedules.length + 1).padStart(3, '0')}`,
+          ...scheduleData,
+        };
+
+    try {
+      await saveScheduleToFirestore(targetSchedule);
+      if (editId) {
+        setSchedules((prev) =>
+          prev.map((s) => (s.id === editId ? targetSchedule : s))
+        );
+        showToast(
+          `✓ Jadwal sesi latihan ${scheduleData.classGroupId} (${scheduleData.dayName}) berhasil diperbarui & tersinkron online!`,
+          'success'
+        );
+      } else {
+        setSchedules((prev) => [targetSchedule, ...prev]);
+        showToast(
+          `✓ Jadwal sesi latihan ${targetSchedule.classGroupId} (${targetSchedule.dayName}) berhasil disimpan & disiarkan real-time ke Dashboard Orang Tua!`,
+          'success'
+        );
+      }
+      setScheduleToEdit(null);
+    } catch (err: any) {
+      console.warn('Trusted Backend schedule save error:', err);
       showToast(
-        `✓ Jadwal sesi latihan ${scheduleData.classGroupId} (${scheduleData.dayName}) berhasil diperbarui & tersinkron online!`,
-        'success'
-      );
-    } else {
-      const newId = `SCH-${scheduleData.date.replace(/-/g, '')}-${String(schedules.length + 1).padStart(3, '0')}`;
-      const newSchedule: TrainingSchedule = {
-        id: newId,
-        ...scheduleData,
-      };
-      setSchedules((prev) => [newSchedule, ...prev]);
-      saveScheduleToFirestore(newSchedule).catch((e) => console.warn('Firestore schedule save error:', e));
-      showToast(
-        `✓ Jadwal sesi latihan ${newSchedule.classGroupId} (${newSchedule.dayName}) berhasil disimpan & disiarkan real-time ke Dashboard Orang Tua!`,
-        'success'
+        `Gagal menyimpan jadwal latihan: ${err?.message || 'Akses ditolak atau gangguan server.'}`,
+        'error'
       );
     }
-    setScheduleToEdit(null);
   };
 
   const handleOpenEditSchedule = (sch: TrainingSchedule) => {
+    if (currentUser?.role !== 'admin') {
+      showToast('Akses ditolak: Hanya Admin yang berhak mengubah jadwal latihan.', 'warning');
+      return;
+    }
     setScheduleToEdit(sch);
     setIsCreateScheduleOpen(true);
   };
 
   const handleOpenAddSchedule = () => {
+    if (currentUser?.role !== 'admin') {
+      showToast('Akses ditolak: Hanya Admin yang berhak membuat jadwal latihan.', 'warning');
+      return;
+    }
     setScheduleToEdit(null);
     setIsCreateScheduleOpen(true);
   };
 
-  const handleDeleteSchedule = (id: string) => {
-    setSchedules((prev) => {
-      const next = prev.filter((s) => s.id !== id);
-      try {
-        localStorage.setItem('bfa_training_schedules', JSON.stringify(next));
-      } catch (e) {
-        console.error(e);
-      }
-      return next;
-    });
-    deleteScheduleFromFirestore(id).catch((e) => console.warn('Firestore schedule delete error:', e));
-    showToast('✓ Jadwal sesi latihan berhasil dihapus.', 'info');
+  const handleDeleteSchedule = async (id: string) => {
+    if (currentUser?.role !== 'admin') {
+      showToast('Akses ditolak: Hanya Admin yang berhak menghapus jadwal latihan.', 'warning');
+      return;
+    }
+    try {
+      await deleteScheduleFromFirestore(id);
+      setSchedules((prev) => prev.filter((s) => s.id !== id));
+      showToast('✓ Jadwal sesi latihan berhasil dihapus.', 'info');
+    } catch (err: any) {
+      console.warn('Trusted Backend schedule delete error:', err);
+      showToast(
+        `Gagal menghapus jadwal latihan: ${err?.message || 'Akses ditolak atau gangguan server.'}`,
+        'error'
+      );
+    }
   };
 
   // Fingerprint & Manual Attendance Logic (Database-First)
@@ -1530,76 +1617,47 @@ export default function App() {
       };
     }
 
-    // 1. DATABASE-FIRST: Simpan ke Firestore terlebih dahulu
-    // Jika operasi server ini gagal/error, eksekusi berhenti dan state lokal TIDAK disentuh
-    await saveAttendanceToFirestore(targetAtt);
+    // 1. DATABASE-FIRST: Simpan ke backend atomik (/api/attendance/record) terlebih dahulu.
+    // Backend secara atomik mencatat presensi dan menerbitkan invoice latihan Rp15.000 (jika HADIR & belum ada).
+    // Jika operasi server ini gagal/error, eksekusi berhenti dan state lokal TIDAK disentuh.
+    const backendRes = await saveAttendanceToFirestore(targetAtt);
+    const savedAtt: Attendance = backendRes?.attendance || targetAtt;
 
-    // 2. SETELAH FIRESTORE BERHASIL: Perbarui state React dan localStorage
+    // 2. SETELAH BACKEND BERHASIL: Perbarui state React (cache terskopi disimpan otomatis oleh useEffect)
     setAttendances((prev) => {
       const idx = prev.findIndex((a) => a.studentId === studentId && a.date === date);
-      let next: Attendance[];
       if (idx >= 0) {
-        next = [...prev];
-        next[idx] = targetAtt;
-      } else {
-        next = [targetAtt, ...prev];
+        const next = [...prev];
+        next[idx] = savedAtt;
+        return next;
       }
-      try {
-        localStorage.setItem('bfa_attendances', JSON.stringify(next));
-      } catch {}
-      return next;
+      return [savedAtt, ...prev];
     });
 
     const isManual = method === 'MANUAL';
     let invoiceCreated = false;
 
-    // 3. INTEGRITAS TAGIHAN: Hanya terbitkan tagihan latihan Rp15.000 jika status HADIR
+    // 3. SINKRONISASI TAGIHAN ATOMIK DARI BACKEND (tanpa memanggil saveInvoiceToFirestore Admin-only)
     if (status === 'HADIR') {
-      const duplicateInvoice = invoices.find(
-        (inv) => inv.studentId === studentId && inv.attendanceDate === date && inv.type === 'Latihan'
-      );
-
-      if (!duplicateInvoice) {
-        const dateParts = date.split('-');
-        const formattedCreated = `${dateParts[2]}/${dateParts[1]}/${dateParts[0]}`;
-        const newInvoice: Invoice = {
-          id: `INV-${date.replace(/-/g, '')}-${student.id.replace('BFA-', '') || Math.floor(100 + Math.random() * 900)}`,
-          studentId: student.id,
-          studentName: student.name,
-          classGroupId: student.classGroupId,
-          type: 'Latihan',
-          attendanceDate: date,
-          period: `Sesi Latihan (${date})`,
-          amount: 15000,
-          paidAmount: 0,
-          remainingAmount: 15000,
-          status: 'BELUM BAYAR',
-          dueDate: date,
-          createdAt: formattedCreated,
-        };
-
-        try {
-          await saveInvoiceToFirestore(newInvoice);
-          setInvoices((prev) => {
-            const next = [newInvoice, ...prev];
-            try {
-              localStorage.setItem('bfa_invoices', JSON.stringify(next));
-            } catch {}
-            return next;
-          });
+      const backendInvoice = backendRes?.invoice;
+      if (backendInvoice) {
+        const alreadyInState = invoices.some((inv) => inv.id === backendInvoice.id);
+        setInvoices((prev) => {
+          const exists = prev.some((inv) => inv.id === backendInvoice.id);
+          return exists
+            ? prev.map((inv) => (inv.id === backendInvoice.id ? backendInvoice : inv))
+            : [backendInvoice, ...prev];
+        });
+        if (!alreadyInState) {
           invoiceCreated = true;
-
-          showToast(
-            `Absensi ${isManual ? 'manual ' : ''}${student.name} berhasil tersimpan (HADIR) & Tagihan Sesi Latihan Rp15.000 otomatis diterbitkan!`,
-            'success'
-          );
-        } catch (invErr) {
-          console.warn('Pemberitahuan: gagal menerbitkan tagihan latihan ke Firestore:', invErr);
-          showToast(
-            `Absensi ${isManual ? 'manual ' : ''}${student.name} berhasil disimpan, tetapi tagihan sesi latihan Rp15.000 gagal diterbitkan. Periksa menu Tagihan sebelum mencoba menerbitkan ulang.`,
-            'warning'
-          );
         }
+      }
+
+      if (invoiceCreated) {
+        showToast(
+          `Absensi ${isManual ? 'manual ' : ''}${student.name} berhasil tersimpan (HADIR) & Tagihan Sesi Latihan Rp15.000 otomatis diterbitkan!`,
+          'success'
+        );
       } else {
         showToast(
           `Absensi ${isManual ? 'manual ' : ''}${student.name} berhasil diperbarui (HADIR) pada sesi ${date} jam ${time}.`,
@@ -1607,16 +1665,20 @@ export default function App() {
         );
       }
     } else {
+      const cancelledId = backendRes?.cancelledInvoiceId;
+      if (cancelledId) {
+        setInvoices((prev) => prev.filter((inv) => inv.id !== cancelledId));
+      }
       showToast(
-        `Absensi ${isManual ? 'manual ' : ''}${student.name} tersimpan (${notes || 'TIDAK HADIR'}). Bebas biaya iuran latihan.`,
+        `Absensi ${isManual ? 'manual ' : ''}${student.name} tersimpan (${notes || 'TIDAK HADIR'}).${cancelledId ? ' Tagihan sesi latihan yang belum dibayar ikut dibatalkan.' : ' Bebas biaya iuran latihan.'}`,
         'info'
       );
     }
 
-    return { success: true, attendance: targetAtt, invoiceCreated };
+    return { success: true, attendance: savedAtt, invoiceCreated };
   };
 
-  // Batch Manual Attendance Submit (Database-First)
+  // Batch Manual Attendance Submit (Database-First Atomik via /api/attendance/record)
   const handleBatchManualAttendanceSubmit = async (
     items: Array<{
       studentId: string;
@@ -1647,7 +1709,7 @@ export default function App() {
     const attendanceErrors: Array<{ studentId: string; studentName: string; error: string }> = [];
 
     let invoiceSuccessCount = 0;
-    let invoiceFailCount = 0;
+    const invoiceFailCount = 0;
     const invoiceErrors: Array<{
       studentId: string;
       studentName: string;
@@ -1658,6 +1720,7 @@ export default function App() {
 
     const updatedAttendances: Attendance[] = [];
     const createdInvoices: Invoice[] = [];
+    const cancelledInvoiceIds: string[] = [];
 
     for (const item of items) {
       const student = students.find((s) => s.id === item.studentId);
@@ -1697,52 +1760,23 @@ export default function App() {
           };
         }
 
-        // Database-First: Simpan data presensi ke Firestore
-        await saveAttendanceToFirestore(targetAtt);
-        updatedAttendances.push(targetAtt);
+        // Database-First Atomik: Backend mencatat presensi + invoice latihan (jika HADIR) dalam satu transaksi
+        const backendRes = await saveAttendanceToFirestore(targetAtt);
+        const savedAtt: Attendance = backendRes?.attendance || targetAtt;
+        updatedAttendances.push(savedAtt);
         attendanceSuccessCount++;
 
-        // Terbitkan tagihan latihan Rp15.000 jika HADIR dan belum ada tagihan latihan
-        if (item.status === 'HADIR') {
-          const duplicateInvoice = invoices.find(
-            (inv) => inv.studentId === item.studentId && inv.attendanceDate === item.date && inv.type === 'Latihan'
-          );
-
-          if (!duplicateInvoice) {
-            const dateParts = item.date.split('-');
-            const formattedCreated = `${dateParts[2]}/${dateParts[1]}/${dateParts[0]}`;
-            const newInvoice: Invoice = {
-              id: `INV-${item.date.replace(/-/g, '')}-${student.id.replace('BFA-', '') || Math.floor(100 + Math.random() * 900)}`,
-              studentId: student.id,
-              studentName: student.name,
-              classGroupId: student.classGroupId,
-              type: 'Latihan',
-              attendanceDate: item.date,
-              period: `Sesi Latihan (${item.date})`,
-              amount: 15000,
-              paidAmount: 0,
-              remainingAmount: 15000,
-              status: 'BELUM BAYAR',
-              dueDate: item.date,
-              createdAt: formattedCreated,
-            };
-
-            try {
-              await saveInvoiceToFirestore(newInvoice);
-              createdInvoices.push(newInvoice);
-              invoiceSuccessCount++;
-            } catch (invErr: any) {
-              console.error(`Tagihan latihan untuk ${student.name} gagal disimpan ke Firestore:`, invErr);
-              invoiceFailCount++;
-              invoiceErrors.push({
-                studentId: student.id,
-                studentName: student.name,
-                invoiceId: newInvoice.id,
-                error: invErr?.message || 'Gagal menyimpan tagihan ke database',
-                invoiceData: newInvoice,
-              });
-            }
+        if (item.status === 'HADIR' && backendRes?.invoice) {
+          const backendInv = backendRes.invoice;
+          const alreadyKnown =
+            invoices.some((inv) => inv.id === backendInv.id) ||
+            createdInvoices.some((inv) => inv.id === backendInv.id);
+          if (!alreadyKnown) {
+            createdInvoices.push(backendInv);
+            invoiceSuccessCount++;
           }
+        } else if (item.status === 'TIDAK_HADIR' && backendRes?.cancelledInvoiceId) {
+          cancelledInvoiceIds.push(backendRes.cancelledInvoiceId);
         }
       } catch (err: any) {
         console.error(`Gagal presensi untuk ${item.studentId}:`, err);
@@ -1755,7 +1789,7 @@ export default function App() {
       }
     }
 
-    // Perbarui state React dan localStorage secara sekaligus (batched)
+    // Perbarui state React secara sekaligus (batched; cache terskopi disimpan oleh useEffect)
     if (updatedAttendances.length > 0) {
       setAttendances((prev) => {
         const next = [...prev];
@@ -1767,21 +1801,16 @@ export default function App() {
             next.unshift(att);
           }
         }
-        try {
-          localStorage.setItem('bfa_attendances', JSON.stringify(next));
-        } catch {}
         return next;
       });
     }
 
-    if (createdInvoices.length > 0) {
-      setInvoices((prev) => {
-        const next = [...createdInvoices, ...prev];
-        try {
-          localStorage.setItem('bfa_invoices', JSON.stringify(next));
-        } catch {}
-        return next;
-      });
+    if (createdInvoices.length > 0 || cancelledInvoiceIds.length > 0) {
+      const cancelledSet = new Set(cancelledInvoiceIds);
+      setInvoices((prev) => [
+        ...createdInvoices,
+        ...prev.filter((p) => !cancelledSet.has(p.id) && !createdInvoices.some((c) => c.id === p.id)),
+      ]);
     }
 
     // Kumpulan string error gabungan untuk kompatibilitas
@@ -1825,10 +1854,13 @@ export default function App() {
     };
   };
 
-  // Recovery Handler: Menerbitkan ulang invoice yang gagal tanpa mengulang presensi
+  // Recovery Handler: Menerbitkan ulang invoice yang gagal tanpa mengulang presensi (ADMIN ONLY)
   const handleRetryInvoices = async (
     invoicesToSave: Invoice[]
   ): Promise<{ successCount: number; failCount: number; errors: string[] }> => {
+    if (currentUser?.role !== 'admin') {
+      throw new Error('Akses ditolak: Hanya Admin yang berhak menerbitkan ulang tagihan.');
+    }
     let successCount = 0;
     let failCount = 0;
     const errors: string[] = [];
@@ -1846,13 +1878,7 @@ export default function App() {
     }
 
     if (savedInvoices.length > 0) {
-      setInvoices((prev) => {
-        const next = [...savedInvoices, ...prev.filter((p) => !savedInvoices.some((s) => s.id === p.id))];
-        try {
-          localStorage.setItem('bfa_invoices', JSON.stringify(next));
-        } catch {}
-        return next;
-      });
+      setInvoices((prev) => [...savedInvoices, ...prev.filter((p) => !savedInvoices.some((s) => s.id === p.id))]);
       showToast(`✓ Berhasil menerbitkan ulang ${successCount} tagihan latihan ke database.`, 'success');
     }
 
@@ -1872,16 +1898,14 @@ export default function App() {
     });
   };
 
-  // Delete attendance record feature requested by user
+  // Delete attendance record feature requested by user (ADMIN ONLY)
   const handleDeleteAttendance = (attendanceId: string) => {
+    if (currentUser?.role !== 'admin') {
+      showToast('Akses ditolak: Hanya Admin yang berhak menghapus catatan absensi.', 'warning');
+      return;
+    }
     const target = attendances.find((a) => a.id === attendanceId);
-    setAttendances((prev) => {
-      const next = prev.filter((a) => a.id !== attendanceId);
-      try {
-        localStorage.setItem('bfa_attendances', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
+    setAttendances((prev) => prev.filter((a) => a.id !== attendanceId));
 
     deleteAttendanceFromFirestore(attendanceId).catch((e) =>
       console.warn('Firestore attendance delete error:', e)
@@ -1889,8 +1913,8 @@ export default function App() {
 
     if (target) {
       // If an unpaid training fee invoice was automatically generated for this session, remove it too
-      setInvoices((prev) => {
-        const next = prev.filter(
+      setInvoices((prev) =>
+        prev.filter(
           (inv) =>
             !(
               inv.studentId === target.studentId &&
@@ -1898,12 +1922,8 @@ export default function App() {
               inv.type === 'Latihan' &&
               inv.status === 'BELUM BAYAR'
             )
-        );
-        try {
-          localStorage.setItem('bfa_invoices', JSON.stringify(next));
-        } catch {}
-        return next;
-      });
+        )
+      );
       showToast(`Catatan absensi ${target.studentName} (${target.date}) berhasil dihapus.`, 'info');
     } else {
       showToast('Catatan absensi berhasil dihapus.', 'info');
@@ -2043,13 +2063,9 @@ export default function App() {
       const successCount = savedInvoices.length;
       const failedCount = failedInvoices.length;
 
-      // HANYA perbarui state lokal dan localStorage untuk tagihan yang BENAR-BENAR BERHASIL disimpan ke Firestore
+      // HANYA perbarui state lokal untuk tagihan yang BENAR-BENAR BERHASIL disimpan ke Firestore
       if (successCount > 0) {
         setInvoices((prev) => [...savedInvoices, ...prev]);
-        try {
-          const currentInvoices = JSON.parse(localStorage.getItem('bfa_invoices') || '[]');
-          localStorage.setItem('bfa_invoices', JSON.stringify([...savedInvoices, ...currentInvoices]));
-        } catch {}
       }
 
       if (failedCount > 0 && successCount > 0) {
@@ -2144,28 +2160,18 @@ export default function App() {
       });
 
       // 2. Update state invoices hanya setelah backend sukses
-      setInvoices((prev) => {
-        const next = prev.map((inv) => (inv.id === result.invoice.id ? result.invoice : inv));
-        try {
-          localStorage.setItem('bfa_invoices', JSON.stringify(next));
-        } catch {}
-        return next;
-      });
+      setInvoices((prev) => prev.map((inv) => (inv.id === result.invoice.id ? result.invoice : inv)));
 
       // 3. Hapus cash mutation yang dikoreksi berdasarkan cancelledMutationId atau relasi tagihan/pembayaran
-      setCashMutations((prev) => {
-        const next = prev.filter(
+      setCashMutations((prev) =>
+        prev.filter(
           (m) =>
             m.id !== result.cancelledMutationId &&
             m.invoiceId !== data.invoiceId &&
             m.paymentId !== data.paymentId &&
             m.id !== data.paymentId
-        );
-        try {
-          localStorage.setItem('bfa_cash_mutations', JSON.stringify(next));
-        } catch {}
-        return next;
-      });
+        )
+      );
 
       // 4. Update status antrean verifikasi jika pembayaran ini berasal dari konfirmasi orang tua
       if (result.cancelledVerificationId) {
@@ -2228,13 +2234,7 @@ export default function App() {
   // Delete single invoice
   const handleDeleteInvoice = (id: string) => {
     const targetInv = invoices.find((inv) => inv.id === id);
-    setInvoices((prev) => {
-      const next = prev.filter((inv) => inv.id !== id);
-      try {
-        localStorage.setItem('bfa_invoices', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
+    setInvoices((prev) => prev.filter((inv) => inv.id !== id));
 
     deleteInvoiceFromFirestore(id).catch((e) =>
       console.warn('Firestore invoice delete error:', e)
@@ -2266,7 +2266,7 @@ export default function App() {
           prev.map((s) => (s.id === data.id ? updatedStudent : s))
         );
 
-        // If parent user is currently logged in, sync active parent session
+        // If parent user is currently logged in, sync active parent session in memory (H-04: no localStorage session write)
         if (currentUser?.role === 'parent' && (currentUser.studentId === data.id || currentUser.studentName === existing?.name)) {
           const updatedAuthUser: AuthUser = {
             ...currentUser,
@@ -2275,10 +2275,6 @@ export default function App() {
             emailOrPhone: updatedStudent.phone || currentUser.emailOrPhone,
           };
           setCurrentUser(updatedAuthUser);
-          try {
-            localStorage.setItem('bfa_auth_user', JSON.stringify(updatedAuthUser));
-            localStorage.setItem('bfa_parent_session', JSON.stringify(updatedAuthUser));
-          } catch {}
         }
 
         showToast(`Data siswa ${data.name} (${data.id}) berhasil diperbarui & tersimpan online!`, 'success');
@@ -2287,9 +2283,22 @@ export default function App() {
         showToast(`Gagal menyimpan perubahan siswa: ${err?.message || 'Error koneksi database'}`, 'error');
       }
     } else {
-      // Add new student: DATABASE-FIRST via Firestore Atomic Counter Transaction
+      if (currentUser?.role !== 'admin') {
+        showToast('Akses ditolak: Hanya Admin yang berwenang menambahkan siswa baru secara langsung.', 'error');
+        return;
+      }
+      if (!isClientStudentRegistrationEnabled()) {
+        showToast(CLIENT_REGISTRATION_DISABLED_MESSAGE, 'error');
+        return;
+      }
+      // Add new student: STRICT BACKEND-ONLY via POST /api/admin/students/register
       try {
-        showToast('Memproses alokasi nomor ID & menyimpan ke cloud...', 'info');
+        const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+        if (!idToken) {
+          showToast('Sesi Firebase Auth Admin tidak ditemukan. Silakan login ulang sebagai Admin.', 'error');
+          return;
+        }
+        showToast('Memproses alokasi nomor ID melalui server resmi BFA...', 'info');
         const payload: Omit<Student, 'id' | 'joinedDate'> & { id?: string } = {
           ...data,
           status: data.status || 'Aktif',
@@ -2298,13 +2307,14 @@ export default function App() {
           verifiedAt: new Date().toISOString(),
           verifiedBy: currentUser?.name || 'Admin BFA',
         };
-        const newStudent = await saveNewStudentWithAtomicCounter(payload, '2026-09-26');
+        const res = await backendApi.registerStudentByAdmin(payload, idToken);
+        if (!res?.success || !res?.student) {
+          throw new Error(res?.error?.message || 'Gagal mendaftarkan siswa baru melalui server.');
+        }
+        const newStudent: Student = res.student;
 
-        // Only update local state AFTER Firestore transaction succeeds
+        // Only update local state AFTER backend atomic transaction succeeds
         setStudents((prev) => [newStudent, ...prev]);
-        try {
-          localStorage.setItem('bfa_students', JSON.stringify([newStudent, ...students]));
-        } catch {}
 
         // Initialize default report for newly added student
         const defaultRep = createDefaultReport(newStudent.id, newStudent.name, newStudent.position);
@@ -2328,7 +2338,7 @@ export default function App() {
           'success'
         );
       } catch (err: any) {
-        console.error('[Firestore] Gagal membuat siswa baru:', err);
+        console.error('[Backend] Gagal membuat siswa baru:', err);
         showToast(`Gagal mendaftarkan siswa baru: ${err?.message || 'Error alokasi nomor ID'}`, 'error');
       }
     }
@@ -2336,6 +2346,10 @@ export default function App() {
 
   // Register New Member from Login Page (Strict MENUNGGU_VERIFIKASI & De-duplication)
   const handleRegisterNewMemberFromLogin = async (data: Omit<Student, 'id' | 'joinedDate'> & { id?: string }) => {
+    if (!isClientStudentRegistrationEnabled()) {
+      showToast(CLIENT_REGISTRATION_DISABLED_MESSAGE, 'error');
+      return;
+    }
     try {
       const cleanPhone = (data.phone || '').trim();
       const normPhone = normalizePhoneNumber(cleanPhone);
@@ -2380,51 +2394,30 @@ export default function App() {
 
       showToast('Memproses alokasi nomor ID resmi & menyimpan berkas ke cloud...', 'info');
 
-      // 3. Send registration to trusted server endpoint POST /api/students/register
-      let newStudent: Student;
-      try {
-        const response = await fetch('/api/students/register', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: data.name,
-            nickname: data.nickname,
-            birthPlace: data.birthPlace,
-            birthDate: data.birthDate,
-            gender: data.gender,
-            parentName: data.parentName,
-            phone: data.phone,
-            classGroupId: data.classGroupId,
-            jerseyNumber: data.jerseyNumber,
-            position: data.position,
-            documents: data.documents,
-            customPassword: data.customPassword,
-          }),
-        });
+      // 3. Send registration to trusted server endpoint POST /api/students/register (Fail-closed: no client fallback)
+      const resData = await backendApi.registerStudent({
+        name: data.name,
+        nickname: data.nickname,
+        birthPlace: data.birthPlace,
+        birthDate: data.birthDate,
+        gender: data.gender,
+        parentName: data.parentName,
+        phone: data.phone,
+        classGroupId: data.classGroupId,
+        jerseyNumber: data.jerseyNumber,
+        position: data.position,
+        documents: data.documents,
+        customPassword: data.customPassword,
+      });
 
-        const resData = await response.json();
-        if (!response.ok || !resData.success || !resData.student) {
-          throw new Error(resData.error?.message || 'Gagal mengirim pendaftaran ke server BFA.');
-        }
-
-        newStudent = resData.student;
-      } catch (serverErr: any) {
-        console.warn('[Public Registration API Notice]', serverErr?.message || serverErr);
-        // Fallback to client-side atomic allocation if server API is unreachable or running in static client mode
-        const payload: Omit<Student, 'id' | 'joinedDate'> & { id?: string } = {
-          ...data,
-          status: 'Non-Aktif',
-          registrationStatus: 'MENUNGGU_VERIFIKASI',
-          registrationDate: new Date().toISOString(),
-        };
-        newStudent = await saveNewStudentWithAtomicCounter(payload, new Date().toISOString().split('T')[0]);
+      if (!resData?.success || !resData?.student) {
+        throw new Error(resData?.error?.message || 'Gagal mengirim pendaftaran ke server BFA.');
       }
+
+      const newStudent: Student = resData.student;
 
       // Only update local state AFTER Firestore transaction / API succeeds
       setStudents((prev) => [newStudent, ...prev.filter((s) => s.id !== newStudent.id)]);
-      try {
-        localStorage.setItem('bfa_students', JSON.stringify([newStudent, ...students.filter((s) => s.id !== newStudent.id)]));
-      } catch {}
 
       peekNextStudentId().then((id) => setCandidateNextId(id)).catch(() => {});
 
@@ -2539,11 +2532,7 @@ export default function App() {
       totalSessions: typeof totalSessions === 'number' ? totalSessions : (prevRep?.totalSessions ?? 0),
     };
 
-    setStudentReports((prev) => {
-      const nextMap = { ...prev, [studentId]: updatedRep };
-      try { localStorage.setItem('bfa_student_reports', JSON.stringify(nextMap)); } catch {}
-      return nextMap;
-    });
+    setStudentReports((prev) => ({ ...prev, [studentId]: updatedRep }));
 
     saveReportToFirestore(studentId, updatedRep).catch((e) => console.warn('Firestore report sync:', e));
 
@@ -2563,7 +2552,7 @@ export default function App() {
     handleSaveReportForStudent(studentId, indicators, notes, evaluationDate, attendancePercent, totalSessions);
   };
 
-  // Add new student AND immediately create their E-Rapport - Database-First via Atomic Counter
+  // Add new student AND immediately create their E-Rapport - Strict Backend-Only Registration
   const handleAddNewStudentWithReport = (
     studentData: Omit<Student, 'id' | 'joinedDate'> & { id?: string },
     reportData: {
@@ -2574,9 +2563,34 @@ export default function App() {
       totalSessions: number;
     }
   ): string => {
-    const previewAssignedId = candidateNextId;
+    const previewAssignedId = candidateNextId || '';
+    if (currentUser?.role !== 'admin') {
+      showToast('Akses ditolak: Hanya Admin yang berwenang mendaftarkan siswa baru.', 'error');
+      return '';
+    }
+    if (!isClientStudentRegistrationEnabled()) {
+      showToast(CLIENT_REGISTRATION_DISABLED_MESSAGE, 'error');
+      return '';
+    }
 
-    saveNewStudentWithAtomicCounter(studentData, '2026-09-26')
+    (async () => {
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+      if (!idToken) {
+        throw new Error('Sesi Firebase Auth Admin tidak ditemukan. Silakan login ulang sebagai Admin.');
+      }
+      const res = await backendApi.registerStudentByAdmin(
+        {
+          ...studentData,
+          registrationStatus: 'DISETUJUI',
+          verifiedBy: currentUser?.name || 'Admin BFA',
+        },
+        idToken
+      );
+      if (!res?.success || !res?.student) {
+        throw new Error(res?.error?.message || 'Gagal mendaftarkan siswa baru melalui server.');
+      }
+      return res.student as Student;
+    })()
       .then((newStudent) => {
         const newRep: StudentReport = {
           studentId: newStudent.id,
@@ -2588,9 +2602,6 @@ export default function App() {
         };
 
         setStudents((prev) => [newStudent, ...prev]);
-        try {
-          localStorage.setItem('bfa_students', JSON.stringify([newStudent, ...students]));
-        } catch {}
 
         setStudentReports((prev) => ({
           ...prev,
@@ -2606,7 +2617,7 @@ export default function App() {
         );
       })
       .catch((err) => {
-        console.error('[Firestore] Gagal menambahkan siswa baru dengan rapor:', err);
+        console.error('[Backend] Gagal menambahkan siswa baru dengan rapor:', err);
         showToast(`Gagal mendaftarkan siswa baru: ${err?.message || 'Error alokasi nomor ID'}`, 'error');
       });
 
@@ -2748,15 +2759,6 @@ Official Performance Report • BFA Karawang
         prev.map((s) => (s.id === student.id ? updatedStudent : s))
       );
 
-      try {
-        const saved = localStorage.getItem('bfa_students');
-        if (saved) {
-          const list: Student[] = JSON.parse(saved);
-          const next = list.map((s) => (s.id === student.id ? updatedStudent : s));
-          localStorage.setItem('bfa_students', JSON.stringify(next));
-        }
-      } catch {}
-
       setIsStudentDetailOpen(false);
       showToast(`✓ Siswa ${student.name} (${student.id}) berhasil diarsipkan (Non-Aktif). Seluruh data & histori tetap tersimpan aman.`, 'success');
     } catch (err: any) {
@@ -2778,15 +2780,6 @@ Official Performance Report • BFA Karawang
       setStudents((prev) =>
         prev.map((s) => (s.id === student.id ? updatedStudent : s))
       );
-
-      try {
-        const saved = localStorage.getItem('bfa_students');
-        if (saved) {
-          const list: Student[] = JSON.parse(saved);
-          const next = list.map((s) => (s.id === student.id ? updatedStudent : s));
-          localStorage.setItem('bfa_students', JSON.stringify(next));
-        }
-      } catch {}
 
       setIsStudentDetailOpen(false);
       showToast(`✓ Siswa ${student.name} (${student.id}) berhasil diaktifkan kembali!`, 'success');
@@ -2822,28 +2815,8 @@ Official Performance Report • BFA Karawang
       // 4. Delete student document directly from Firestore (no cascade)
       await deleteStudentFromFirestore(student.id);
 
-      // 5. Update local state in memory
+      // 5. Update local state in memory (scoped cache updated reactively via useEffect)
       setStudents((prev) => prev.filter((s) => s.id !== student.id));
-
-      // 6. Update local storage cache
-      try {
-        const saved = localStorage.getItem('bfa_students');
-        if (saved) {
-          const list: Student[] = JSON.parse(saved);
-          const next = list.filter((s) => s.id !== student.id);
-          localStorage.setItem('bfa_students', JSON.stringify(next));
-        }
-      } catch {}
-
-      // Clean up saved custom password if present
-      try {
-        const raw = localStorage.getItem('bfa_student_passwords');
-        if (raw) {
-          const map = JSON.parse(raw);
-          delete map[student.id];
-          localStorage.setItem('bfa_student_passwords', JSON.stringify(map));
-        }
-      } catch {}
 
       setIsStudentDetailOpen(false);
       showToast(`✓ Siswa ${student.name} (${student.id}) berhasil dihapus permanen dari arsip. Riwayat tagihan, pembayaran, dan Buku Kas tetap utuh.`, 'success');
@@ -2863,17 +2836,26 @@ Official Performance Report • BFA Karawang
     if (!targetStudent) {
       throw new Error('Data siswa tidak ditemukan.');
     }
+    const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+    if (!idToken) {
+      throw new Error('Sesi Firebase Admin tidak aktif. Silakan login ulang.');
+    }
+
+    // 1. Simpan melalui endpoint backend Admin-only ke /students/{id}/private/security
+    await backendApi.setStudentPassword(
+      studentId,
+      cleanPass,
+      currentUser?.name || 'Admin BFA',
+      idToken
+    );
 
     const updatedStudent: Student = {
       ...targetStudent,
-      customPassword: cleanPass,
+      hasCustomPassword: true,
+      customPassword: undefined,
     };
 
-    // 1. Simpan ke Firestore terlebih dahulu (Database-first)
-    // Jika operasi database gagal, eksekusi terlempar ke catch dan tidak memalsukan keberhasilan
-    await saveStudentToFirestore(updatedStudent);
-
-    // 2. Hanya setelah Firestore berhasil: perbarui state lokal React dan cache
+    // 2. Hanya setelah backend berhasil: perbarui state lokal React tanpa menyimpan sandi plaintext ke localStorage
     setStudents((prev) =>
       prev.map((s) => (s.id === studentId ? updatedStudent : s))
     );
@@ -2881,68 +2863,76 @@ Official Performance Report • BFA Karawang
     if (studentForDetail && studentForDetail.id === studentId) {
       setStudentForDetail(updatedStudent);
     }
-
-    try {
-      const raw = localStorage.getItem('bfa_student_passwords');
-      const map = raw ? JSON.parse(raw) : {};
-      map[studentId] = cleanPass;
-      localStorage.setItem('bfa_student_passwords', JSON.stringify(map));
-    } catch {}
   };
 
   const handleResetStudentPassword = async (studentId: string, newPass: string): Promise<void> => {
     await handleSetStudentPasswordByAdmin(studentId, newPass);
   };
 
-  const handleResetAdminPassword = (newPass: string) => {
-    try {
-      localStorage.setItem('bfa_custom_admin_password', newPass);
-    } catch {}
+  const handleResetAdminPassword = (_newPass: string) => {
+    // Fail-closed: Admin password reset must be handled via Firebase Auth
   };
 
-  // Switch active child for multi-student family accounts
+  // Switch active child for authenticated multi-student family accounts (NEW-M-02: server-verified)
   const handleSwitchStudent = async (newStudentId: string) => {
     const cleanNewId = newStudentId.trim().toUpperCase();
-    const targetStudent = students.find((s) => s.id && s.id.trim().toUpperCase() === cleanNewId);
-    if (!targetStudent) {
-      showToast('Data ananda tidak ditemukan.', 'error');
+    const targetCandidate =
+      parentSiblings.find((s) => s.id && s.id.trim().toUpperCase() === cleanNewId) ||
+      students.find((s) => s.id && s.id.trim().toUpperCase() === cleanNewId);
+    if (!targetCandidate) {
+      showToast('Data ananda tidak ditemukan dalam daftar saudara terverifikasi.', 'error');
       return;
     }
 
-    // Security check: Must belong to the same parent phone number
-    if (activeParentStudent?.phone && isValidIndonesianMobile(activeParentStudent.phone)) {
-      if (!isExactPhoneMatch(targetStudent.phone, activeParentStudent.phone)) {
-        showToast('Akses ditolak: Siswa ini bukan bagian dari akun keluarga Anda.', 'error');
+    // Authenticated Firebase ID Token is mandatory to switch sibling (no passwordless re-login)
+    const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+    if (!idToken) {
+      showToast('Sesi Firebase Auth tidak aktif. Silakan login kembali.', 'error');
+      return;
+    }
+
+    try {
+      const res = await backendApi.switchParentStudent(cleanNewId, idToken);
+      if (!res || !res.success || !res.token || res.token.startsWith('bfa_parent_token_')) {
+        showToast(res?.message || 'Gagal memperbarui token Firebase Auth untuk beralih akun anak.', 'error');
         return;
       }
-    }
 
-    // Update Firebase Auth Custom Token to targetStudent so claims.studentId matches active child!
-    try {
-      const phoneToUse = targetStudent.phone || currentUser?.emailOrPhone || '';
-      if (phoneToUse && targetStudent.id) {
-        const res = await backendApi.loginParent(phoneToUse, targetStudent.id);
-        if (res && res.success && res.token && !res.token.startsWith('bfa_parent_token_')) {
-          await signInWithCustomToken(auth, res.token);
-        }
+      await signInWithCustomToken(auth, res.token);
+
+      // Clear previous child's finance/attendance views before new subscription hydrates
+      setInvoices([]);
+      setAttendances([]);
+      setPaymentVerificationRequests([]);
+
+      if (Array.isArray(res.siblings) && res.siblings.length > 0) {
+        setAuthParentSiblings(res.siblings);
       }
-    } catch (tokenErr) {
-      console.warn('[SwitchStudent] Pembaruan Firebase Custom Token untuk saudara:', tokenErr);
-    }
 
-    const updatedUser: AuthUser = {
-      ...currentUser!,
-      studentId: targetStudent.id,
-      studentName: targetStudent.name,
-      name: targetStudent.parentName || currentUser!.name,
-      emailOrPhone: targetStudent.phone,
-    };
-    setCurrentUser(updatedUser);
-    try {
-      localStorage.setItem('bfa_auth_user', JSON.stringify(updatedUser));
-      localStorage.setItem('bfa_parent_session', JSON.stringify(updatedUser));
-    } catch {}
-    showToast(`✓ Berhasil beralih ke portal ananda ${targetStudent.name} (${targetStudent.id}).`, 'success');
+      const resolvedUser = res.user;
+      const updatedUser: AuthUser = {
+        ...currentUser!,
+        studentId: resolvedUser?.studentId || targetCandidate.id,
+        studentName: resolvedUser?.studentName || targetCandidate.name,
+        studentIds:
+          Array.isArray(res.siblings) && res.siblings.length > 0
+            ? res.siblings.map((s: AuthenticatedSiblingSummary) => s.id)
+            : currentUser?.studentIds,
+        name: resolvedUser?.name || targetCandidate.parentName || currentUser!.name,
+        emailOrPhone: resolvedUser?.phone || targetCandidate.phone || currentUser!.emailOrPhone,
+      };
+      setCurrentUser(updatedUser);
+      showToast(
+        `✓ Berhasil beralih ke portal ananda ${updatedUser.studentName} (${updatedUser.studentId}).`,
+        'success'
+      );
+    } catch (tokenErr: any) {
+      console.warn('[SwitchStudent] Pembaruan Firebase Custom Token gagal:', tokenErr);
+      showToast(
+        tokenErr?.message || 'Gagal memperbarui sesi Firebase Auth saat beralih akun anak.',
+        'error'
+      );
+    }
   };
 
   // 1. Initial Auth State Verification screen (Fail-closed loading indicator)
@@ -2964,6 +2954,7 @@ Official Performance Report • BFA Karawang
           onLogin={handleLogin}
           onShowToast={showToast}
           onOpenRegister={handleOpenAddStudent}
+          isRegistrationEnabled={STUDENT_REGISTRATION_ENABLED}
           prefilledIdentifier={registeredStudentId}
           onResetStudentPassword={handleResetStudentPassword}
           onResetAdminPassword={handleResetAdminPassword}
@@ -2973,7 +2964,8 @@ Official Performance Report • BFA Karawang
         <StudentFormModal
           isOpen={isStudentFormOpen}
           editStudent={null}
-          nextStudentId={candidateNextId || getNextStudentId(students)}
+          nextStudentId={candidateNextId}
+          isRegistrationEnabled={STUDENT_REGISTRATION_ENABLED}
           onClose={() => setIsStudentFormOpen(false)}
           onSubmit={handleRegisterNewMemberFromLogin}
           onOpenLiveCamera={(target) => {
@@ -3009,7 +3001,7 @@ Official Performance Report • BFA Karawang
       <Header
         role={role}
         currentUser={currentUser}
-        onLogoClick={() => handleNavigate(role === 'admin' ? 'dashboard' : 'parent-dashboard')}
+        onLogoClick={() => handleNavigate(role === 'admin' ? 'dashboard' : role === 'coach' ? 'attendance' : 'parent-dashboard')}
         onLogout={handleLogout}
         parentSiblings={parentSiblings}
         onSwitchStudent={handleSwitchStudent}
@@ -3092,6 +3084,7 @@ Official Performance Report • BFA Karawang
                   onDeleteStudent={handleDeleteStudent}
                   cloudSyncStatus={cloudSyncStatus}
                   onRetrySync={handleManualSyncCloud}
+                  isRegistrationEnabled={STUDENT_REGISTRATION_ENABLED}
                 />
               )}
 
@@ -3134,6 +3127,7 @@ Official Performance Report • BFA Karawang
                   onOpenEditReportForStudent={handleOpenEditReportForStudent}
                   onShowToast={showToast}
                   isParentView={false}
+                  isRegistrationEnabled={STUDENT_REGISTRATION_ENABLED}
                 />
               )}
 
@@ -3182,6 +3176,59 @@ Official Performance Report • BFA Karawang
             </>
           )}
 
+          {role === 'coach' && (
+            <>
+              {currentRoute === 'students' && (
+                <AdminStudentsView
+                  students={visibleStudents}
+                  onOpenAddStudent={() => {}}
+                  onOpenEditStudent={() => {}}
+                  onOpenDetailStudent={handleOpenDetail}
+                  cloudSyncStatus={cloudSyncStatus}
+                  onRetrySync={handleManualSyncCloud}
+                  isReadOnly={true}
+                />
+              )}
+
+              {currentRoute === 'erapport' && (
+                <AdminERapportView
+                  students={visibleStudents}
+                  studentReports={studentReports}
+                  attendances={attendances}
+                  onSaveReportForStudent={handleSaveReportForStudent}
+                  onSaveFullReportForStudent={handleSaveFullReportForStudent}
+                  onSendWhatsApp={handleSendWhatsAppForStudent}
+                  onOpenEditReportForStudent={handleOpenEditReportForStudent}
+                  onShowToast={showToast}
+                  isParentView={false}
+                  isRegistrationEnabled={false}
+                  isReadOnly={true}
+                />
+              )}
+
+              {currentRoute === 'attendance' && (
+                <AdminAttendanceView
+                  attendances={attendances}
+                  students={visibleStudents}
+                  schedules={schedules}
+                  onOpenFingerprint={() => setIsFingerprintOpen(true)}
+                  onQuickMarkAttendance={handleQuickMarkAttendance}
+                  onManualAttendanceSubmit={(studentId, date, time, status, notes) =>
+                    handleFingerprintSubmit(studentId, date, time, status, notes, 'MANUAL')
+                  }
+                  onBatchManualAttendanceSubmit={handleBatchManualAttendanceSubmit}
+                />
+              )}
+
+              {currentRoute === 'fingerprint' && (
+                <AdminFingerprintView
+                  onOpenFingerprint={() => setIsFingerprintOpen(true)}
+                  onShowToast={showToast}
+                />
+              )}
+            </>
+          )}
+
           {role === 'parent' && (
             <>
               {!activeParentStudent ? (
@@ -3209,26 +3256,37 @@ Official Performance Report • BFA Karawang
                   {currentRoute === 'parent-dashboard' && (
                     <ParentDashboardView
                       student={activeParentStudent}
-                      allStudents={students}
+                      allStudents={parentSiblings.length > 0 ? parentSiblings : students}
                       invoices={invoices}
                       attendances={attendances}
                       schedules={schedules}
                       verificationRequests={paymentVerificationRequests}
                       onNavigate={handleNavigate}
-                      onUpdateStudentPhoto={handleUpdateStudentPhoto}
-                      onOpenEditStudent={(st) => {
-                        setStudentToEdit(st);
-                        setIsStudentFormOpen(true);
-                      }}
                       onOpenDetailStudent={handleOpenDetail}
                       onSwitchStudent={handleSwitchStudent}
                       onUpdatePassword={async (studentId, currentPass, newPass) => {
                         try {
-                          await handleSetStudentPasswordByAdmin(studentId, newPass);
+                          const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+                          if (!idToken) {
+                            throw new Error('Sesi autentikasi portal tidak aktif. Silakan login ulang.');
+                          }
+                          await backendApi.changeParentStudentPassword(
+                            studentId,
+                            currentPass,
+                            newPass,
+                            idToken
+                          );
                           return true;
                         } catch (err: any) {
-                          showToast(`Gagal mengubah kata sandi: ${err?.message || 'Gangguan koneksi database'}`, 'error');
-                          return false;
+                          const msg = String(err?.message || '');
+                          if (
+                            msg.toLowerCase().includes('saat ini salah') ||
+                            msg.toLowerCase().includes('password lama salah') ||
+                            msg.includes('INVALID_CREDENTIALS')
+                          ) {
+                            return false;
+                          }
+                          throw err;
                         }
                       }}
                       onShowToast={showToast}
@@ -3297,7 +3355,7 @@ Official Performance Report • BFA Karawang
 
       <FingerprintModal
         isOpen={isFingerprintOpen}
-        students={students}
+        students={role === 'coach' ? visibleStudents : students}
         schedules={schedules}
         onClose={() => setIsFingerprintOpen(false)}
         onSubmit={handleFingerprintSubmit}
@@ -3306,7 +3364,8 @@ Official Performance Report • BFA Karawang
       <StudentFormModal
         isOpen={isStudentFormOpen}
         editStudent={studentToEdit}
-        nextStudentId={candidateNextId || getNextStudentId(students)}
+        nextStudentId={candidateNextId}
+        isRegistrationEnabled={STUDENT_REGISTRATION_ENABLED}
         onClose={() => {
           setIsStudentFormOpen(false);
           setStudentToEdit(null);
@@ -3322,7 +3381,11 @@ Official Performance Report • BFA Karawang
 
       <StudentDetailModal
         isOpen={isStudentDetailOpen}
-        student={studentForDetail}
+        student={
+          role === 'coach' && studentForDetail
+            ? sanitizeStudentForClient(studentForDetail, 'coach')
+            : studentForDetail
+        }
         skillIndicators={
           studentForDetail
             ? studentReports[studentForDetail.id]?.skillIndicators || INITIAL_SKILL_INDICATORS
@@ -3331,12 +3394,13 @@ Official Performance Report • BFA Karawang
         invoices={invoices}
         attendances={attendances}
         onClose={() => setIsStudentDetailOpen(false)}
-        onEdit={handleEditFromDetail}
+        onEdit={role === 'admin' ? handleEditFromDetail : undefined}
         onArchive={role === 'admin' ? handleArchiveStudent : undefined}
         onReactivate={role === 'admin' ? handleReactivateStudent : undefined}
         onDelete={role === 'admin' ? handleDeleteStudent : undefined}
         onSetCustomPassword={role === 'admin' ? handleSetStudentPasswordByAdmin : undefined}
         onShowToast={showToast}
+        isReadOnly={role === 'coach'}
       />
 
       <EditReportModal
@@ -3398,7 +3462,11 @@ Official Performance Report • BFA Karawang
           setScheduleToEdit(null);
         }}
         onSubmit={handleSaveSchedule}
-        coaches={coaches}
+        coaches={
+          role === 'coach'
+            ? coaches.map((c) => sanitizeCoachForClient(c, 'coach'))
+            : coaches
+        }
       />
 
       {/* Newly Registered Student Barcode Pass Modal */}
@@ -3411,9 +3479,6 @@ Official Performance Report • BFA Karawang
           setNewlyRegisteredStudent(null);
         }}
       />
-
-      {/* Auth Diagnostic Overlay (Authenticated Admin Only) */}
-      <AuthDiagnosticOverlay currentUserRole={currentUser?.role} />
 
       {/* Toast Notification Container */}
       <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />

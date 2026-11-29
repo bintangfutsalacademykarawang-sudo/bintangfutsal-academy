@@ -1,4 +1,4 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, deleteApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator } from 'firebase/auth';
 import { 
   getFirestore, 
@@ -9,6 +9,7 @@ import {
   memoryLocalCache,
   doc, 
   setDoc, 
+  updateDoc,
   deleteDoc,
   getDoc,
   getDocs,
@@ -25,8 +26,6 @@ import {
   DocumentSnapshot,
   DocumentReference
 } from 'firebase/firestore';
-import prodConfig from '../../firebase-applet-config.json';
-import stagingConfig from '../../firebase-staging-config.json';
 import { 
   Student, 
   StudentReport, 
@@ -38,6 +37,10 @@ import {
   PaymentVerificationRequest 
 } from '../types';
 import { normalizePhoneNumber, isValidIndonesianMobile, isExactPhoneMatch } from '../utils/phoneUtils';
+
+export const LEGACY_FIREBASE_PROJECT_ID = 'future-wonder-jwh4c';
+export const LEGACY_FIRESTORE_DATABASE_ID = 'ai-studio-bfahubbintangfut-e02f4d35-ecd3-486e-9ee5-9fa8b9a78283';
+export const LOCKED_PRODUCTION_PROJECT_ID = 'bfa-hub-production-2026';
 
 export const emulatorConfig = {
   projectId: 'demo-bfa-hub',
@@ -52,12 +55,13 @@ export const emulatorConfig = {
   recaptchaSiteKey: '',
 };
 
-export type FirebaseTargetEnv = 'emulator' | 'staging' | 'production';
+export type FirebaseTargetEnv = 'emulator' | 'legacy';
 
 export interface FirebaseEnvResolution {
   target: FirebaseTargetEnv;
   config: any;
   isEmulator: boolean;
+  isLegacy: boolean;
   isStaging: boolean;
   isProduction: boolean;
   emulatorHost: string;
@@ -65,30 +69,86 @@ export interface FirebaseEnvResolution {
   emulatorAuthPort: number;
 }
 
+function isPlaceholderOrDemoClientValue(value: unknown): boolean {
+  if (typeof value !== 'string') return true;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return (
+    trimmed === 'demo-api-key-for-emulator' ||
+    trimmed.startsWith('REPLACE_WITH_') ||
+    trimmed.startsWith('YOUR_') ||
+    trimmed.startsWith('PLACEHOLDER') ||
+    trimmed.includes('000000000000')
+  );
+}
+
+function buildClientCloudConfigFromEnv(env: any) {
+  return {
+    projectId: String(env.VITE_FIREBASE_PROJECT_ID || '').trim(),
+    appId: String(env.VITE_FIREBASE_APP_ID || '').trim(),
+    apiKey: String(env.VITE_FIREBASE_API_KEY || '').trim(),
+    authDomain: String(env.VITE_FIREBASE_AUTH_DOMAIN || '').trim(),
+    firestoreDatabaseId: String(env.VITE_FIREBASE_DATABASE_ID || env.VITE_FIRESTORE_DATABASE_ID || '').trim(),
+    storageBucket: String(env.VITE_FIREBASE_STORAGE_BUCKET || '').trim(),
+    messagingSenderId: String(env.VITE_FIREBASE_MESSAGING_SENDER_ID || '').trim(),
+    measurementId: String(env.VITE_FIREBASE_MEASUREMENT_ID || '').trim(),
+    oAuthClientId: String(env.VITE_FIREBASE_OAUTH_CLIENT_ID || '').trim(),
+    recaptchaSiteKey: String(env.VITE_FIREBASE_RECAPTCHA_SITE_KEY || '').trim(),
+  };
+}
+
 /**
- * Resolves Firebase environment deterministically and enforces FAIL-CLOSED production isolation.
- * Prevents unconfigured local development from accidentally connecting to production Firebase.
+ * Resolves Firebase environment deterministically and enforces FAIL-CLOSED Production Client Lock.
+ * Public-safe architecture:
+ * - No static import of active Legacy firebase-applet-config.json in public bundles.
+ * - Unconditional Production Client Lock: bfa-hub-production-2026 and VITE_FIREBASE_ENV=production are strictly blocked.
+ * - Zero silent fallback from production mode to Legacy; explicit VITE_FIREBASE_* env vars are required for Legacy.
+ * - Local development & test suites default safely to demo-bfa-hub emulator.
  */
 export function resolveFirebaseEnvironment(envSource?: any): FirebaseEnvResolution {
   const env = envSource || (typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : (typeof process !== 'undefined' ? process.env : {}));
 
+  // 0. Unconditional Production Client Lock guard (zero silent fallback from production to Legacy)
+  if (
+    env.VITE_FIREBASE_PROJECT_ID === LOCKED_PRODUCTION_PROJECT_ID ||
+    env.FIREBASE_PROJECT_ID === LOCKED_PRODUCTION_PROJECT_ID ||
+    env.GCLOUD_PROJECT === LOCKED_PRODUCTION_PROJECT_ID
+  ) {
+    throw new Error(
+      `[Firebase Guard] FATAL: Proyek produksi "${LOCKED_PRODUCTION_PROJECT_ID}" dikunci (PRODUCTION LOCK) dan dilarang diakses.`
+    );
+  }
+
+  if (env.VITE_FIREBASE_ENV === 'production' || env.VITE_ALLOW_PROD_IN_DEV === 'true') {
+    throw new Error(
+      `[Firebase Guard] FATAL: PRODUCTION LOCK aktif — akses browser langsung ke Production ("${LOCKED_PRODUCTION_PROJECT_ID}") dikunci dan silent fallback ke Legacy dilarang.`
+    );
+  }
+
   const mode = env.MODE || (env.NODE_ENV !== undefined ? env.NODE_ENV : (!envSource && typeof process !== 'undefined' ? process.env.NODE_ENV : undefined)) || 'development';
-  const isDev = env.DEV === true || mode === 'development';
-  const isProdMode = env.PROD === true || mode === 'production';
 
-  const useEmulatorFlag = env.VITE_USE_EMULATOR === 'true' || env.VITE_FIREBASE_ENV === 'emulator' || mode === 'emulator' || env.VITE_FIREBASE_PROJECT_ID === 'demo-bfa-hub';
-  const useStagingFlag = env.VITE_USE_STAGING === 'true' || env.VITE_FIREBASE_ENV === 'staging' || mode === 'staging' || env.VITE_FIREBASE_PROJECT_ID === 'bfa-hub-staging';
-  const useProdExplicitFlag = env.VITE_FIREBASE_ENV === 'production' || env.VITE_ALLOW_PROD_IN_DEV === 'true' || env.VITE_FIREBASE_PROJECT_ID === 'future-wonder-jwh4c';
+  const isExplicitEmulator =
+    env.VITE_USE_EMULATOR === 'true' ||
+    env.VITE_FIREBASE_ENV === 'emulator' ||
+    mode === 'emulator' ||
+    env.VITE_DEV_TARGET === 'emulator' ||
+    env.VITE_FIREBASE_PROJECT_ID === 'demo-bfa-hub';
 
-  // 1. Emulator Target (Explicit)
-  if (useEmulatorFlag) {
+  const useLegacyExplicitFlag =
+    env.VITE_FIREBASE_ENV === 'legacy' ||
+    env.VITE_ALLOW_LEGACY_IN_DEV === 'true' ||
+    env.VITE_FIREBASE_PROJECT_ID === LEGACY_FIREBASE_PROJECT_ID;
+
+  // 1. Emulator Target (Explicit Local Development — wins over conflicting cloud flags)
+  if (isExplicitEmulator) {
     const host = env.VITE_EMULATOR_HOST || '127.0.0.1';
-    const firestorePort = Number(env.VITE_EMULATOR_FIRESTORE_PORT) || 8080;
+    const firestorePort = Number(env.VITE_EMULATOR_FIRESTORE_PORT) || 8085;
     const authPort = Number(env.VITE_EMULATOR_AUTH_PORT) || 9099;
     return {
       target: 'emulator',
       config: emulatorConfig,
       isEmulator: true,
+      isLegacy: false,
       isStaging: false,
       isProduction: false,
       emulatorHost: host,
@@ -97,62 +157,60 @@ export function resolveFirebaseEnvironment(envSource?: any): FirebaseEnvResoluti
     };
   }
 
-  // 2. Staging Target (Explicit)
-  if (useStagingFlag) {
-    const activeStagingConfig = env.customStagingConfig !== undefined ? env.customStagingConfig : stagingConfig;
-    if (!activeStagingConfig || !activeStagingConfig.projectId || activeStagingConfig.projectId !== 'bfa-hub-staging') {
-      throw new Error('[Firebase Guard] FATAL: Staging configuration is missing or invalid! Refusing to fallback to production.');
+  // 2. Explicit Legacy Firebase Target (requires explicit env-injected config; zero static fallback)
+  if (useLegacyExplicitFlag) {
+    const activeLegacyConfig = env.customLegacyConfig !== undefined
+      ? env.customLegacyConfig
+      : buildClientCloudConfigFromEnv(env);
+    if (
+      !activeLegacyConfig ||
+      activeLegacyConfig.projectId !== LEGACY_FIREBASE_PROJECT_ID ||
+      activeLegacyConfig.firestoreDatabaseId !== LEGACY_FIRESTORE_DATABASE_ID
+    ) {
+      throw new Error(
+        `[Firebase Guard] FATAL: Konfigurasi Firebase ${LEGACY_FIREBASE_PROJECT_ID} tidak valid, belum disetel via VITE_FIREBASE_*, atau Database ID tidak cocok!`
+      );
+    }
+    if (isPlaceholderOrDemoClientValue(activeLegacyConfig.apiKey)) {
+      throw new Error('[Firebase Guard] FATAL: Konfigurasi cloud tidak boleh kosong, placeholder, atau memakai demo-api-key-for-emulator!');
+    }
+    if (isPlaceholderOrDemoClientValue(activeLegacyConfig.appId)) {
+      throw new Error('[Firebase Guard] FATAL: VITE_FIREBASE_APP_ID wajib disetel dengan nilai aktif (bukan placeholder).');
     }
     return {
-      target: 'staging',
-      config: activeStagingConfig,
+      target: 'legacy',
+      config: activeLegacyConfig,
       isEmulator: false,
-      isStaging: true,
+      isLegacy: true,
+      isStaging: false,
       isProduction: false,
       emulatorHost: '127.0.0.1',
-      emulatorFirestorePort: 8080,
+      emulatorFirestorePort: 8085,
       emulatorAuthPort: 9099,
     };
   }
 
-  // 3. Production Target (Explicit Production Build or Explicit Dev Flag)
-  if (isProdMode || useProdExplicitFlag) {
-    if (!prodConfig || !prodConfig.projectId || prodConfig.projectId !== 'future-wonder-jwh4c') {
-      throw new Error('[Firebase Guard] FATAL: Production configuration is missing or corrupted!');
-    }
-    return {
-      target: 'production',
-      config: prodConfig,
-      isEmulator: false,
-      isStaging: false,
-      isProduction: true,
-      emulatorHost: '127.0.0.1',
-      emulatorFirestorePort: 8080,
-      emulatorAuthPort: 9099,
-    };
-  }
-
-  // 4. Test Environment Safe Isolation Default
+  // 3. Test Environment Safe Isolation Default
   const isTestMode = mode === 'test' || env.NODE_ENV === 'test' || (!envSource && typeof process !== 'undefined' && process.env.NODE_ENV === 'test');
   if (isTestMode) {
     return {
       target: 'emulator',
       config: emulatorConfig,
       isEmulator: true,
+      isLegacy: false,
       isStaging: false,
       isProduction: false,
-      emulatorHost: '127.0.0.1',
-      emulatorFirestorePort: 8080,
-      emulatorAuthPort: 9099,
+      emulatorHost: env.VITE_EMULATOR_HOST || '127.0.0.1',
+      emulatorFirestorePort: Number(env.VITE_EMULATOR_FIRESTORE_PORT) || 8085,
+      emulatorAuthPort: Number(env.VITE_EMULATOR_AUTH_PORT) || 9099,
     };
   }
 
-  // 5. FAIL-CLOSED GUARD: Development without explicit configuration is strictly refused
+  // 4. FAIL-CLOSED GUARD: Unconfigured runtime (including MODE=production without explicit target) is strictly refused (zero silent fallback to Legacy)
   throw new Error(
-    '[Firebase Guard] FAIL-CLOSED: Refusing to connect to production Firebase from an unconfigured development environment.\n' +
+    '[Firebase Guard] FAIL-CLOSED: Refusing to connect to cloud Firebase without explicit client environment configuration (silent fallback to Legacy is disabled).\n' +
     'To connect locally, run "npm run dev:emulator" or set VITE_USE_EMULATOR=true in your .env file.\n' +
-    'To use staging, set VITE_USE_STAGING=true or run "npm run build:staging".\n' +
-    'To connect to production in development, set VITE_ALLOW_PROD_IN_DEV=true or VITE_FIREBASE_ENV=production.'
+    `To connect explicitly to ${LEGACY_FIREBASE_PROJECT_ID}, set VITE_FIREBASE_ENV=legacy along with VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_DATABASE_ID, VITE_FIREBASE_API_KEY, and VITE_FIREBASE_APP_ID.`
   );
 }
 
@@ -161,11 +219,45 @@ export function resolveFirebaseEnvironment(envSource?: any): FirebaseEnvResoluti
 export const resolvedEnv = resolveFirebaseEnvironment();
 export const activeConfig: any = resolvedEnv.config;
 
-// Initialize Firebase App
-export const app = getApps().length > 0 ? getApp() : initializeApp(activeConfig);
+// Pre-initialization guard: Legacy target must strictly target future-wonder-jwh4c & exact named DB ID
+if (resolvedEnv.isLegacy) {
+  if (
+    activeConfig.apiKey === 'demo-api-key-for-emulator' ||
+    activeConfig.projectId !== LEGACY_FIREBASE_PROJECT_ID ||
+    activeConfig.firestoreDatabaseId !== LEGACY_FIRESTORE_DATABASE_ID
+  ) {
+    throw new Error(`[Firebase Guard] FATAL: Target cloud wajib ${LEGACY_FIREBASE_PROJECT_ID} dengan DB ID resmi!`);
+  }
+}
+
+// Initialize Firebase App with stale app cleanup
+function initFirebaseApp() {
+  const existingApps = getApps();
+  if (existingApps.length > 0) {
+    const existing = getApp();
+    if (existing.options.projectId === activeConfig.projectId && existing.options.apiKey === activeConfig.apiKey) {
+      return existing;
+    }
+    try {
+      deleteApp(existing);
+    } catch (e) {
+      console.warn('[Firebase Init] Warning deleting stale app:', e);
+    }
+  }
+  return initializeApp(activeConfig);
+}
+
+export const app = initFirebaseApp();
 
 // Initialize Firebase Auth (isolated to activeConfig instance)
 export const auth = getAuth(app);
+
+// Post-initialization guard: Firebase Auth instance MUST match future-wonder-jwh4c in legacy mode
+if (resolvedEnv.isLegacy) {
+  if (auth.app.options.apiKey === 'demo-api-key-for-emulator' || auth.app.options.projectId !== LEGACY_FIREBASE_PROJECT_ID) {
+    throw new Error('[Firebase Guard] FATAL: Firebase Auth instance terkorupsi!');
+  }
+}
 
 // Initialize Firestore with configured databaseId and robust offline caching
 // Safe fallback for InPrivate/Incognito where IndexedDB may be blocked or restricted
@@ -191,8 +283,8 @@ function initFirestoreInstance() {
 
 export const db = initFirestoreInstance();
 
-// Connect emulators if in emulator mode (guarded against duplicate connects in HMR/re-runs)
-if (resolvedEnv.isEmulator) {
+// Connect emulators ONLY if strictly in emulator mode (never in legacy cloud mode)
+if (resolvedEnv.isEmulator && !resolvedEnv.isLegacy && resolvedEnv.target === 'emulator') {
   const g = globalThis as any;
   if (!g.__bfa_emulator_connected__) {
     try {
@@ -204,10 +296,8 @@ if (resolvedEnv.isEmulator) {
       console.warn('[Firebase Init] Emulator connection notice:', e?.message || e);
     }
   }
-} else if (resolvedEnv.isStaging) {
-  console.info('[Firebase Init] Running in STAGING mode with project:', activeConfig.projectId);
 } else {
-  console.info('[Firebase Init] Running in PRODUCTION mode with project:', activeConfig.projectId);
+  console.info(`[Firebase Init] Running on target project: ${activeConfig.projectId} (DB: ${activeConfig.firestoreDatabaseId})`);
 }
 
 
@@ -304,25 +394,81 @@ export function cleanForFirestore<T>(data: T): T {
   return data;
 }
 
-// --- ATTENDANCE OPERATIONS ---
-export async function saveAttendanceToFirestore(attendance: Attendance): Promise<void> {
-  try {
-    const attRef = doc(db, ATTENDANCES_COLLECTION, attendance.id);
-    await setDoc(attRef, cleanForFirestore(attendance), { merge: true });
-  } catch (error) {
-    console.error('Failed to save attendance to Firestore:', error);
-    throw error;
+/**
+ * Mengambil Firebase ID Token aktif secara fail-closed sebelum memanggil endpoint backend terotorisasi.
+ */
+export async function getRequiredAuthIdToken(): Promise<string> {
+  if (!auth.currentUser) {
+    const err: any = new Error('Sesi Firebase Auth tidak aktif. Silakan login kembali.');
+    err.code = 'UNAUTHENTICATED';
+    err.statusCode = 401;
+    throw err;
   }
+  const idToken = await auth.currentUser.getIdToken();
+  if (!idToken || !idToken.trim()) {
+    const err: any = new Error('Token autentikasi Firebase Auth tidak tersedia.');
+    err.code = 'UNAUTHENTICATED';
+    err.statusCode = 401;
+    throw err;
+  }
+  return idToken.trim();
+}
+
+async function callTrustedBackendJson<T = any>(
+  endpoint: string,
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  body?: unknown
+): Promise<T> {
+  if (typeof fetch !== 'function') {
+    const err: any = new Error(
+      `Penulisan langsung melalui Client SDK dinonaktifkan permanen. Gunakan API backend ${endpoint}.`
+    );
+    err.code = 'CLIENT_SDK_WRITE_BLOCKED';
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const token = await getRequiredAuthIdToken();
+  const response = await fetch(`/api${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  const json = await response.json().catch(() => null);
+  if (!response.ok || !json?.success) {
+    const err: any = new Error(
+      json?.error?.message || `Operasi backend ${endpoint} gagal (HTTP ${response.status}).`
+    );
+    err.code = json?.error?.code || 'BACKEND_OPERATION_FAILED';
+    err.statusCode = response.status || 500;
+    throw err;
+  }
+
+  return json as T;
+}
+
+export interface RecordAttendanceBackendResult {
+  success?: boolean;
+  attendance?: Attendance;
+  feeGenerated?: boolean;
+  invoice?: Invoice;
+  cancelledInvoiceId?: string | null;
+}
+
+// --- ATTENDANCE OPERATIONS (BACKEND-ROUTED, FAIL-CLOSED) ---
+export async function saveAttendanceToFirestore(attendance: Attendance): Promise<RecordAttendanceBackendResult> {
+  return await callTrustedBackendJson<RecordAttendanceBackendResult>('/attendance/record', 'POST', attendance);
 }
 
 export async function deleteAttendanceFromFirestore(attendanceId: string): Promise<void> {
-  try {
-    const attRef = doc(db, ATTENDANCES_COLLECTION, attendanceId);
-    await deleteDoc(attRef);
-  } catch (error) {
-    console.error('Failed to delete attendance from Firestore:', error);
-    throw error;
+  if (!attendanceId || typeof attendanceId !== 'string' || !attendanceId.trim()) {
+    return;
   }
+  await callTrustedBackendJson(`/attendance/${encodeURIComponent(attendanceId.trim())}`, 'DELETE');
 }
 
 /**
@@ -377,13 +523,13 @@ export function subscribeToStudentAttendances(
 // --- STUDENT OPERATIONS ---
 const SYSTEM_COLLECTION = 'system';
 const STUDENT_COUNTER_DOC = 'student_counter';
-export const INITIAL_CONFIRMED_SEQUENCE = 38; // Ground-truth sequence baseline
+export const INITIAL_CONFIRMED_SEQUENCE = 83; // Ground-truth sequence baseline (BFA-083 sudah terdaftar -> minimal BFA-084)
 
 /**
  * Helper to scan all existing students in Firestore and extract the absolute maximum numeric ID sequence (e.g., 83 from 'BFA-083').
  * Scans documents page by page to ensure completeness even with >50 documents without depending solely on orderBy('id').
  * Throws an explicit error if Firestore query fails (e.g. network offline or permission issue)
- * to enforce FAIL-CLOSED and prevent accidental fallback to BFA-039.
+ * to enforce FAIL-CLOSED and prevent accidental fallback to lower sequence IDs.
  */
 export async function getMaxExistingStudentIdSequence(): Promise<number> {
   const collRef = collection(db, STUDENTS_COLLECTION);
@@ -428,234 +574,226 @@ export async function getMaxExistingStudentIdSequence(): Promise<number> {
   return maxSeq;
 }
 
-/**
- * Returns candidate next student ID by inspecting system/student_counter and existing student documents.
- * High-water mark dynamically ensures no reversion to lower sequence numbers.
- */
-export async function peekNextStudentId(): Promise<string> {
-  let maxSeq = INITIAL_CONFIRMED_SEQUENCE;
-  try {
-    const counterRef = doc(db, SYSTEM_COLLECTION, STUDENT_COUNTER_DOC);
-    const snap = await getDoc(counterRef);
-    if (snap.exists()) {
-      const lastSeq = snap.data()?.lastSequence;
-      if (typeof lastSeq === 'number' && lastSeq > maxSeq) {
-        maxSeq = lastSeq;
-      }
-    }
-    const maxDocSeq = await getMaxExistingStudentIdSequence();
-    if (maxDocSeq > maxSeq) {
-      maxSeq = maxDocSeq;
-    }
-  } catch (err) {
-    console.warn('[Firestore] peekNextStudentId notice:', err);
+export const CLIENT_REGISTRATION_DISABLED_CODE = 'REGISTRATION_DISABLED';
+export const CLIENT_REGISTRATION_DISABLED_MESSAGE =
+  'Pendaftaran siswa baru sedang dikunci sementara hingga koneksi Firestore live dan counter siswa aktual selesai diverifikasi operator.';
+
+export function isClientStudentRegistrationEnabled(envSource?: any): boolean {
+  if (envSource) {
+    return (
+      envSource.VITE_ENABLE_STUDENT_REGISTRATION === 'true' ||
+      envSource.BFA_ENABLE_STUDENT_REGISTRATION === 'true'
+    );
   }
-  return `BFA-${String(maxSeq + 1).padStart(3, '0')}`;
+  const metaEnv: any = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
+  const procEnv: any = typeof process !== 'undefined' && process.env ? process.env : {};
+  return (
+    metaEnv.VITE_ENABLE_STUDENT_REGISTRATION === 'true' ||
+    metaEnv.BFA_ENABLE_STUDENT_REGISTRATION === 'true' ||
+    procEnv.VITE_ENABLE_STUDENT_REGISTRATION === 'true' ||
+    procEnv.BFA_ENABLE_STUDENT_REGISTRATION === 'true'
+  );
 }
 
 /**
- * Atomically generates next sequential Student ID from system/student_counter
- * reconciled with existing student documents high-water mark,
- * and writes the new student document in the exact same Firestore transaction.
+ * Returns candidate next student ID ONLY when registration is explicitly enabled
+ * and live backend/Firestore counter verification succeeds. Returns null when locked or unverified.
+ */
+export async function peekNextStudentId(): Promise<string | null> {
+  if (!isClientStudentRegistrationEnabled()) {
+    return null;
+  }
+
+  if (typeof window === 'undefined' || typeof fetch !== 'function') {
+    return null;
+  }
+
+  try {
+    const resp = await fetch('/api/students/next-id');
+    if (!resp.ok) {
+      return null;
+    }
+    const ct = resp.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) {
+      return null;
+    }
+    const json = await resp.json();
+    if (json?.success && json?.source === 'firestore' && typeof json?.nextId === 'string') {
+      return json.nextId;
+    }
+    return null;
+  } catch (err) {
+    console.warn('[Firestore] peekNextStudentId notice:', err);
+    return null;
+  }
+}
+
+/**
+ * Meneruskan pendaftaran siswa baru ke endpoint backend resmi (/api/students/register atau /api/admin/students/register).
+ * Penulisan langsung ke /students atau /system/student_counter melalui Client SDK DILARANG dan diblokir oleh Firestore Rules.
  *
- * Guarantees:
- * 1. Zero duplicate IDs even if multiple admins create simultaneously.
- * 2. Never overwrites existing student document.
- * 3. Never reuses old or deleted IDs.
- * 4. Ground-truth baseline sequence = 38 (reconciled with highest existing ID in Firestore).
- * 5. Monotonically increasing sequence numbers that never decrease.
- * 6. Fail-closed: halts registration if Firestore query fails.
- * 7. Read-Before-Write invariant: all transaction.get calls complete before any transaction.set.
+ * Fail-closed: terkunci secara default (REGISTRATION_DISABLED) sampai diaktifkan eksplisit oleh operator di backend.
  */
 export async function saveNewStudentWithAtomicCounter(
   studentPayload: Omit<Student, 'id' | 'joinedDate' | 'status'> & { id?: string; status?: 'Aktif' | 'Non-Aktif' },
   joinedDate: string = '2026-09-26'
 ): Promise<Student> {
-  const counterRef = doc(db, SYSTEM_COLLECTION, STUDENT_COUNTER_DOC);
-
-  let maxExistingSeq = 0;
-  try {
-    maxExistingSeq = await getMaxExistingStudentIdSequence();
-  } catch (err: any) {
-    const msg = err?.message || String(err);
-    console.error('[Student Counter] Failed to scan existing student sequence from Firestore:', msg);
-    throw new Error(
-      `Gagal membaca koleksi siswa dari Firestore: ${msg}. Registrasi dibatalkan untuk mencegah duplikasi ID.`
-    );
+  if (!isClientStudentRegistrationEnabled()) {
+    const err: any = new Error(CLIENT_REGISTRATION_DISABLED_MESSAGE);
+    err.code = CLIENT_REGISTRATION_DISABLED_CODE;
+    err.statusCode = 503;
+    throw err;
   }
 
-  return await runTransaction(db, async (transaction) => {
-    // 1. READ PHASE: Read current system counter doc
-    const counterSnap = await transaction.get(counterRef);
-    let currentSequence = Math.max(INITIAL_CONFIRMED_SEQUENCE, maxExistingSeq);
-
-    if (counterSnap.exists()) {
-      const dataSeq = counterSnap.data()?.lastSequence;
-      if (typeof dataSeq === 'number' && dataSeq > currentSequence) {
-        currentSequence = dataSeq;
-      }
-    }
-
-    let nextSequence = currentSequence + 1;
-    let assignedId = `BFA-${String(nextSequence).padStart(3, '0')}`;
-    let newStudentRef = doc(db, STUDENTS_COLLECTION, assignedId);
-
-    // 2. READ PHASE: Check target student doc uniqueness (all reads before any writes)
-    let existingStudentSnap = await transaction.get(newStudentRef);
-
-    let attempts = 0;
-    while (existingStudentSnap.exists() && attempts < 100) {
-      attempts++;
-      console.warn(`[Student Counter] ID ${assignedId} already exists in Firestore. Reconciling to next sequence.`);
-      nextSequence++;
-      assignedId = `BFA-${String(nextSequence).padStart(3, '0')}`;
-      newStudentRef = doc(db, STUDENTS_COLLECTION, assignedId);
-      existingStudentSnap = await transaction.get(newStudentRef);
-    }
-
-    if (existingStudentSnap.exists()) {
-      throw new Error(
-        `Konflik integritas data: Gagal menemukan ID siswa unik setelah ${attempts} percobaan.`
-      );
-    }
-
-    // Construct final clean student object
-    const { id: _ignoreManualId, ...cleanData } = studentPayload;
-    const finalStudent: Student = {
-      ...cleanData,
-      id: assignedId,
-      joinedDate: joinedDate || new Date().toISOString().split('T')[0],
-      registrationStatus: cleanData.registrationStatus || 'MENUNGGU_VERIFIKASI',
-      status: (cleanData.status as 'Aktif' | 'Non-Aktif') || 'Non-Aktif',
-    } as Student;
-
-    // 3. WRITE PHASE: All reads are completed. Execute atomic commits (transaction.set).
-    transaction.set(
-      counterRef,
-      {
-        lastSequence: nextSequence,
-        updatedAt: new Date().toISOString(),
-        lastAllocatedId: assignedId,
-      },
-      { merge: true }
+  if (typeof fetch !== 'function') {
+    const err: any = new Error(
+      'Penulisan siswa baru langsung melalui Client SDK dinonaktifkan permanen. Gunakan API backend /api/students/register.'
     );
+    err.code = 'CLIENT_SDK_WRITE_BLOCKED';
+    err.statusCode = 403;
+    throw err;
+  }
 
-    transaction.set(newStudentRef, cleanForFirestore(finalStudent));
+  const wantsAdminRoute = studentPayload.registrationStatus === 'DISETUJUI';
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
 
-    return finalStudent;
+  if (auth.currentUser) {
+    const idToken = await auth.currentUser.getIdToken();
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+  } else if (wantsAdminRoute) {
+    const err: any = new Error('Token Firebase Auth Admin wajib aktif untuk pendaftaran siswa oleh Admin.');
+    err.code = 'UNAUTHENTICATED';
+    err.statusCode = 401;
+    throw err;
+  }
+
+  const endpoint = wantsAdminRoute ? '/api/admin/students/register' : '/api/students/register';
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      ...studentPayload,
+      joinedDate,
+    }),
   });
+
+  const json = await response.json().catch(() => null);
+  if (!response.ok || !json?.success || !json?.student) {
+    const err: any = new Error(
+      json?.error?.message || `Pendaftaran siswa melalui backend gagal (HTTP ${response.status}).`
+    );
+    err.code = json?.error?.code || 'BACKEND_REGISTRATION_FAILED';
+    err.statusCode = response.status || 500;
+    throw err;
+  }
+
+  return json.student as Student;
 }
 
 export async function saveStudentToFirestore(student: Student): Promise<void> {
+  if (!student || !student.id || typeof student.id !== 'string' || !student.id.trim()) {
+    throw new Error('Data atau ID siswa tidak valid untuk pembaruan. Operasi dibatalkan.');
+  }
+  const cleanId = student.id.trim();
+  // H-01: Pembaruan profil siswa wajib melalui Trusted Backend agar PII (phone, birthPlace, birthDate, documents)
+  // ditulis terisolasi ke /students/{id}/private/pii dan tidak pernah masuk ke dokumen root /students/{id}.
+  const { customPassword: _ignoredPassword, ...safeStudentFields } = student;
+  await callTrustedBackendJson<{ success: boolean; student: Student }>(
+    `/admin/students/${encodeURIComponent(cleanId)}`,
+    'PUT',
+    cleanForFirestore(safeStudentFields)
+  );
+}
+
+/**
+ * Membaca subdokumen PII terisolasi (/students/{studentId}/private/pii) sesuai RBAC Firestore Rules
+ * (hanya diizinkan bagi Admin atau Orang Tua pemilik siswa).
+ */
+export async function fetchStudentPii(studentId: string): Promise<Partial<Student> | null> {
+  if (!studentId || typeof studentId !== 'string' || !studentId.trim()) return null;
   try {
-    if (!student || !student.id || typeof student.id !== 'string' || !student.id.trim()) {
-      console.warn('saveStudentToFirestore: Invalid argument: student or student.id is missing/invalid', student);
-      return;
-    }
-    const cleanId = student.id.trim();
-    const studentRef = doc(db, STUDENTS_COLLECTION, cleanId);
-    await setDoc(studentRef, cleanForFirestore(student), { merge: true });
-  } catch (error) {
-    console.error('Failed to save student to Firestore:', error);
-    throw error;
+    const piiRef = doc(db, STUDENTS_COLLECTION, studentId.trim(), 'private', 'pii');
+    const snap = await getDoc(piiRef);
+    if (!snap.exists()) return null;
+    return snap.data() as Partial<Student>;
+  } catch {
+    return null;
   }
 }
 
 /**
- * Persetujuan pendaftaran calon siswa oleh Admin BFA.
+ * Menggabungkan subdokumen /students/{id}/private/pii ke objek Student untuk tampilan Admin & Parent
+ * dengan fallback aman ke field dokumen root legacy yang belum dimigrasikan.
+ */
+export async function hydrateStudentWithPii(student: Student): Promise<Student> {
+  if (!student || !student.id) return student;
+  const pii = await fetchStudentPii(student.id);
+  if (!pii) return student;
+  return {
+    ...student,
+    phone: (pii.phone !== undefined ? pii.phone : student.phone) || '',
+    birthPlace: (pii.birthPlace !== undefined ? pii.birthPlace : student.birthPlace) || '',
+    birthDate: (pii.birthDate !== undefined ? pii.birthDate : student.birthDate) || '',
+    documents: (pii.documents !== undefined ? pii.documents : student.documents) || {},
+  };
+}
+
+/**
+ * Persetujuan pendaftaran calon siswa oleh Admin BFA (ADV-M-05 & ADV-M-03).
  * Mengubah status pendaftaran menjadi DISETUJUI, mengaktifkan status siswa (Aktif),
- * dan mencatat waktu serta nama admin yang menyetujui.
- * Menggunakan transaksi Firestore fail-closed agar status tidak berubah semu jika jaringan terputus.
+ * dan mencatat waktu serta identitas admin terverifikasi dari Firebase ID Token melalui Trusted Backend.
  */
 export async function approveStudentRegistration(
   studentId: string,
-  adminName: string = 'Admin BFA'
+  _adminName: string = 'Admin BFA'
 ): Promise<void> {
   if (!studentId || typeof studentId !== 'string' || !studentId.trim()) {
     throw new Error('ID Siswa tidak valid untuk proses persetujuan.');
   }
   const cleanId = studentId.trim();
-  const studentRef = doc(db, STUDENTS_COLLECTION, cleanId);
-
-  await runTransaction(db, async (transaction) => {
-    const snap = await transaction.get(studentRef);
-    if (!snap.exists()) {
-      throw new Error(`Data calon siswa dengan ID ${cleanId} tidak ditemukan di database.`);
-    }
-
-    const data = snap.data();
-    if (data?.registrationStatus === 'DISETUJUI' && data?.status === 'Aktif') {
-      // Idempotent: Record is already approved and active in Firestore
-      return;
-    }
-
-    transaction.set(
-      studentRef,
-      {
-        registrationStatus: 'DISETUJUI',
-        status: 'Aktif',
-        verifiedAt: new Date().toISOString(),
-        verifiedBy: adminName,
-      },
-      { merge: true }
-    );
-  });
+  await callTrustedBackendJson<{ success: boolean; student: Student }>(
+    `/admin/students/${encodeURIComponent(cleanId)}/approve`,
+    'POST',
+    {}
+  );
 }
 
 /**
- * Penolakan pendaftaran calon siswa oleh Admin BFA.
+ * Penolakan pendaftaran calon siswa oleh Admin BFA (ADV-M-05 & ADV-M-03).
  * Mengubah status pendaftaran menjadi DITOLAK, menonaktifkan akun (Non-Aktif),
- * mencatat alasan penolakan, waktu, dan nama admin yang menolak.
+ * mencatat alasan penolakan, waktu, dan identitas admin terverifikasi dari Firebase ID Token melalui Trusted Backend.
  */
 export async function rejectStudentRegistration(
   studentId: string,
-  adminName: string = 'Admin BFA',
+  _adminName: string = 'Admin BFA',
   reason: string = 'Pendaftaran belum memenuhi persyaratan akademi'
 ): Promise<void> {
   if (!studentId || typeof studentId !== 'string' || !studentId.trim()) {
     throw new Error('ID Siswa tidak valid untuk proses penolakan.');
   }
   const cleanId = studentId.trim();
-  const studentRef = doc(db, STUDENTS_COLLECTION, cleanId);
-
-  await runTransaction(db, async (transaction) => {
-    const snap = await transaction.get(studentRef);
-    if (!snap.exists()) {
-      throw new Error(`Data calon siswa dengan ID ${cleanId} tidak ditemukan di database.`);
-    }
-
-    const data = snap.data();
-    if (data?.registrationStatus === 'DITOLAK' && data?.status === 'Non-Aktif') {
-      // Idempotent: Record is already rejected in Firestore
-      return;
-    }
-
-    transaction.set(
-      studentRef,
-      {
-        registrationStatus: 'DITOLAK',
-        status: 'Non-Aktif',
-        rejectionReason: reason,
-        verifiedAt: new Date().toISOString(),
-        verifiedBy: adminName,
-      },
-      { merge: true }
-    );
-  });
+  await callTrustedBackendJson<{ success: boolean; student: Student }>(
+    `/admin/students/${encodeURIComponent(cleanId)}/reject`,
+    'POST',
+    { reason }
+  );
 }
 
 export async function deleteStudentFromFirestore(studentId: string): Promise<void> {
-  try {
-    if (!studentId || typeof studentId !== 'string' || !studentId.trim()) {
-      return;
-    }
-    const cleanId = studentId.trim();
-    const studentRef = doc(db, STUDENTS_COLLECTION, cleanId);
-    await deleteDoc(studentRef);
-  } catch (error) {
-    console.error('Failed to delete student from Firestore:', error);
-    throw error;
+  if (!studentId || typeof studentId !== 'string' || !studentId.trim()) {
+    return;
   }
+  const cleanId = studentId.trim();
+  // NEW-M-05: Penghapusan arsip siswa wajib melalui Trusted Backend Admin-only agar
+  // subdokumen /private/pii, /private/security, dan parentPhoneIndex dibersihkan atomik.
+  await callTrustedBackendJson<{ success: boolean; deletedStudentId: string }>(
+    `/admin/students/${encodeURIComponent(cleanId)}`,
+    'DELETE'
+  );
 }
 
 /**
@@ -979,22 +1117,20 @@ export async function fetchStudentsByPhone(phone: string): Promise<Student[]> {
 }
 
 
-// --- REPORT OPERATIONS ---
+// --- REPORT OPERATIONS (ADMIN-ONLY BACKEND-ROUTED — ADV-M-05) ---
 export async function saveReportToFirestore(
-  studentId: string, 
+  studentId: string,
   report: StudentReport
 ): Promise<void> {
-  try {
-    if (!studentId || typeof studentId !== 'string' || !studentId.trim()) {
-      return;
-    }
-    const cleanId = studentId.trim();
-    const reportRef = doc(db, REPORTS_COLLECTION, cleanId);
-    await setDoc(reportRef, cleanForFirestore(report), { merge: true });
-  } catch (error) {
-    console.error('Failed to save report to Firestore:', error);
-    throw error;
+  if (!studentId || typeof studentId !== 'string' || !studentId.trim()) {
+    return;
   }
+  const cleanId = studentId.trim();
+  await callTrustedBackendJson<{ success: boolean; report: StudentReport }>(
+    `/admin/reports/${encodeURIComponent(cleanId)}`,
+    'POST',
+    cleanForFirestore(report)
+  );
 }
 
 export function subscribeToReports(
@@ -1041,44 +1177,12 @@ export function subscribeToStudentReport(
   );
 }
 
-// --- INVOICE OPERATIONS ---
+// --- INVOICE OPERATIONS (BACKEND-ROUTED, FAIL-CLOSED) ---
 export async function saveInvoiceToFirestore(invoice: Invoice): Promise<void> {
-  try {
-    if (!invoice || !invoice.id || typeof invoice.id !== 'string' || !invoice.id.trim()) {
-      return;
-    }
-    const cleanId = invoice.id.trim();
-    const invRef = doc(db, INVOICES_COLLECTION, cleanId);
-
-    // Proteksi Pembayaran: Mencegah penimpaan invoice yang sudah memiliki riwayat pembayaran riil atau sudah LUNAS
-    // jika data yang hendak disimpan adalah invoice baru berstatus BELUM BAYAR dengan paidAmount 0.
-    if (invoice.status === 'BELUM BAYAR' && (!invoice.paidAmount || invoice.paidAmount === 0)) {
-      try {
-        const existingSnap = await getDoc(invRef);
-        if (existingSnap.exists()) {
-          const existingData = existingSnap.data() as Invoice;
-          if (
-            existingData.status === 'LUNAS' ||
-            existingData.status === 'SEBAGIAN' ||
-            (typeof existingData.paidAmount === 'number' && existingData.paidAmount > 0)
-          ) {
-            console.warn(
-              `[Protection] Menolak penimpaan invoice ${cleanId} yang sudah berstatus ${existingData.status} (paidAmount: ${existingData.paidAmount}). Data pembayaran riil dilindungi.`
-            );
-            return;
-          }
-        }
-      } catch (checkErr) {
-        console.error(`[Protection Check] Gagal memeriksa status invoice ${cleanId} di Firestore:`, checkErr);
-        throw checkErr;
-      }
-    }
-
-    await setDoc(invRef, cleanForFirestore(invoice), { merge: true });
-  } catch (error) {
-    console.error('Failed to save invoice to Firestore:', error);
-    throw error;
+  if (!invoice || !invoice.id || typeof invoice.id !== 'string' || !invoice.id.trim()) {
+    return;
   }
+  await callTrustedBackendJson('/invoices/save', 'POST', invoice);
 }
 
 /**
@@ -1175,17 +1279,10 @@ export async function fetchInvoicesForYear(
 }
 
 export async function deleteInvoiceFromFirestore(invoiceId: string): Promise<void> {
-  try {
-    if (!invoiceId || typeof invoiceId !== 'string' || !invoiceId.trim()) {
-      return;
-    }
-    const cleanId = invoiceId.trim();
-    const invRef = doc(db, INVOICES_COLLECTION, cleanId);
-    await deleteDoc(invRef);
-  } catch (error) {
-    console.error('Failed to delete invoice from Firestore:', error);
-    throw error;
+  if (!invoiceId || typeof invoiceId !== 'string' || !invoiceId.trim()) {
+    return;
   }
+  await callTrustedBackendJson(`/invoices/${encodeURIComponent(invoiceId.trim())}`, 'DELETE');
 }
 
 export interface PaginatedResult<T> {
@@ -1288,37 +1385,19 @@ export function subscribeToStudentInvoices(
   );
 }
 
-// --- CASH MUTATION OPERATIONS ---
+// --- CASH MUTATION OPERATIONS (BACKEND-ROUTED, FAIL-CLOSED) ---
 export async function saveCashMutationToFirestore(mutation: CashMutation): Promise<void> {
-  try {
-    if (!mutation || !mutation.id || typeof mutation.id !== 'string' || !mutation.id.trim()) {
-      return;
-    }
-    const cleanId = mutation.id.trim();
-    const mutRef = doc(db, CASH_MUTATIONS_COLLECTION, cleanId);
-    await setDoc(mutRef, cleanForFirestore({
-      ...mutation,
-      createdAt: mutation.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }), { merge: true });
-  } catch (error) {
-    console.error('Failed to save cash mutation to Firestore:', error);
-    throw error;
+  if (!mutation || !mutation.id || typeof mutation.id !== 'string' || !mutation.id.trim()) {
+    return;
   }
+  await callTrustedBackendJson('/cash-mutations', 'POST', mutation);
 }
 
 export async function deleteCashMutationFromFirestore(mutationId: string): Promise<void> {
-  try {
-    if (!mutationId || typeof mutationId !== 'string' || !mutationId.trim()) {
-      return;
-    }
-    const cleanId = mutationId.trim();
-    const mutRef = doc(db, CASH_MUTATIONS_COLLECTION, cleanId);
-    await deleteDoc(mutRef);
-  } catch (error) {
-    console.error('Failed to delete cash mutation from Firestore:', error);
-    throw error;
+  if (!mutationId || typeof mutationId !== 'string' || !mutationId.trim()) {
+    return;
   }
+  await callTrustedBackendJson(`/cash-mutations/${encodeURIComponent(mutationId.trim())}`, 'DELETE');
 }
 
 export interface CashMutationFilterOptions {
@@ -1495,137 +1574,14 @@ export interface ProcessPaymentResult {
 export async function processInvoicePaymentTransaction(
   input: ProcessPaymentInput
 ): Promise<ProcessPaymentResult> {
-  const { paymentId, invoiceId, amount, paymentMethod, paymentDate, staffName, note, transactionId } = input;
+  const { paymentId, invoiceId, amount } = input;
   if (!paymentId || !invoiceId || amount <= 0) {
     throw new Error('Parameter pembayaran tidak valid: paymentId, invoiceId, dan nominal > 0 wajib diisi.');
   }
-
-  // Authoritative requirement: mutationId wajib MUT_{paymentId}
-  const mutationId = `MUT_${paymentId}`;
-  const nowIso = new Date().toISOString();
-  const timeNow = new Date().toTimeString().slice(0, 8);
-
-  const invoiceDocRef = doc(db, INVOICES_COLLECTION, invoiceId);
-  const paymentDocRef = doc(db, INVOICE_PAYMENTS_COLLECTION, paymentId);
-  const mutationDocRef = doc(db, CASH_MUTATIONS_COLLECTION, mutationId);
-
-  return await runTransaction(db, async (transaction) => {
-    // 1. Transaction membaca invoice terlebih dahulu
-    const invSnap = await transaction.get(invoiceDocRef);
-    if (!invSnap.exists()) {
-      throw new Error(`Tagihan dengan ID "${invoiceId}" tidak ditemukan di database.`);
-    }
-    const currentInv = invSnap.data() as Invoice;
-
-    // 2. Transaction membaca payment doc untuk idempotency check
-    const paySnap = await transaction.get(paymentDocRef);
-    if (paySnap.exists()) {
-      console.warn(`[Anti-Double-Payment] Pembayaran ${paymentId} sudah pernah tercatat.`);
-      const existingPay = paySnap.data() as InvoicePayment;
-      const mutSnap = await transaction.get(mutationDocRef);
-      const existingMut = mutSnap.exists()
-        ? (mutSnap.data() as CashMutation)
-        : ({
-            id: mutationId,
-            date: paymentDate,
-            type: 'Pemasukan',
-            category: currentInv.type === 'Pendaftaran' ? 'Pendaftaran' : 'SPP Bulanan',
-            amount: existingPay.amount,
-            note: `Pembayaran ${currentInv.type} - ${currentInv.studentName}`,
-            method: paymentMethod,
-            staff: staffName || 'Admin BFA',
-            invoiceId,
-            paymentId,
-          } as CashMutation);
-
-      return {
-        success: true,
-        alreadyProcessed: true,
-        invoice: currentInv,
-        mutation: existingMut,
-        payment: existingPay,
-      };
-    }
-
-    // 3. Kalkulasi matematis keuangan
-    const invTotal = currentInv.amount || 0;
-    const currentPaid = currentInv.paidAmount !== undefined 
-      ? currentInv.paidAmount 
-      : (currentInv.status === 'LUNAS' ? invTotal : 0);
-
-    const newPaidAmount = currentPaid + amount;
-    const newRemainingAmount = Math.max(0, invTotal - newPaidAmount);
-    const newStatus: 'LUNAS' | 'SEBAGIAN' | 'BELUM BAYAR' = 
-      newRemainingAmount <= 0 ? 'LUNAS' : (newPaidAmount > 0 ? 'SEBAGIAN' : 'BELUM BAYAR');
-
-    // 4. Dokumen pembayaran
-    const paymentRecord: InvoicePayment = {
-      id: paymentId,
-      paymentId,
-      invoiceId,
-      studentId: currentInv.studentId,
-      amount,
-      date: paymentDate,
-      time: timeNow,
-      paymentMethod,
-      method: paymentMethod,
-      transactionId: transactionId || `TRX-${paymentId}`,
-      staff: staffName || 'Admin BFA',
-      note: note || `Pembayaran ${currentInv.type} (${currentInv.period})`,
-      mutationId,
-      createdAt: nowIso,
-    };
-
-    // 5. Dokumen mutasi kas
-    const cashCategory = currentInv.type === 'Bulanan' 
-      ? 'SPP Bulanan' 
-      : (currentInv.type === 'Latihan' ? 'Iuran Sesi Lapangan' : (currentInv.type || 'SPP Bulanan'));
-
-    const cashMutation: CashMutation = {
-      id: mutationId,
-      date: paymentDate,
-      time: timeNow,
-      type: 'Pemasukan',
-      category: cashCategory,
-      amount,
-      note: `Pembayaran ${currentInv.type} (${currentInv.period}) - ${currentInv.studentName} [${currentInv.id}]`,
-      method: paymentMethod,
-      staff: staffName || 'Admin BFA',
-      source: 'INVOICE_PAYMENT',
-      invoiceId,
-      paymentId,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    // 6. Dokumen invoice yang diperbarui
-    const updatedInvoice: Invoice = {
-      ...currentInv,
-      paidAmount: newPaidAmount,
-      remainingAmount: newRemainingAmount,
-      status: newStatus,
-      paidAt: newStatus === 'LUNAS' ? nowIso : currentInv.paidAt,
-      transactionId: transactionId || currentInv.transactionId || `TRX-${paymentId}`,
-      paymentMethod: paymentMethod,
-      updatedAt: nowIso,
-    };
-
-    // 7. Eksekusi atomik: Invoice + Payment + CashMutation
-    transaction.set(paymentDocRef, cleanForFirestore(paymentRecord));
-    transaction.set(mutationDocRef, cleanForFirestore(cashMutation));
-    transaction.set(invoiceDocRef, cleanForFirestore(updatedInvoice), { merge: true });
-
-    return {
-      success: true,
-      alreadyProcessed: false,
-      invoice: updatedInvoice,
-      mutation: cashMutation,
-      payment: paymentRecord,
-    };
-  });
+  return await callTrustedBackendJson<ProcessPaymentResult>('/invoices/pay', 'POST', input);
 }
 
-// --- ATOMIC CANCEL INVOICE PAYMENT TRANSACTION ---
+// --- ATOMIC CANCEL INVOICE PAYMENT TRANSACTION (BACKEND-ROUTED, FAIL-CLOSED) ---
 export interface CancelPaymentInput {
   invoiceId: string;
   paymentId: string;
@@ -1648,349 +1604,13 @@ export interface CancelPaymentResult {
 export async function cancelInvoicePaymentTransaction(
   input: CancelPaymentInput
 ): Promise<CancelPaymentResult> {
-  const { invoiceId, paymentId, staffName, reason } = input;
-
-  if (!invoiceId || typeof invoiceId !== 'string' || !invoiceId.trim()) {
+  if (!input.invoiceId || typeof input.invoiceId !== 'string' || !input.invoiceId.trim()) {
     throw new Error('Parameter invoiceId wajib diisi.');
   }
-  if (!paymentId || typeof paymentId !== 'string' || !paymentId.trim()) {
+  if (!input.paymentId || typeof input.paymentId !== 'string' || !input.paymentId.trim()) {
     throw new Error('Parameter paymentId wajib diisi.');
   }
-
-  const cleanInvoiceId = invoiceId.trim();
-  const cleanPaymentId = paymentId.trim();
-
-  const invoiceDocRef = doc(db, INVOICES_COLLECTION, cleanInvoiceId);
-
-  // 1. Resolve actual payment document in Firestore (supports doc ID, transactionId, paymentId, or invoiceId query)
-  let targetPaymentDocRef: DocumentReference | null = null;
-  let preloadedPayment: InvoicePayment | null = null;
-
-  // Coba cek langsung via Document ID
-  try {
-    const directDocRef = doc(db, INVOICE_PAYMENTS_COLLECTION, cleanPaymentId);
-    const directSnap = await getDoc(directDocRef);
-    if (directSnap.exists()) {
-      targetPaymentDocRef = directDocRef;
-      preloadedPayment = { ...(directSnap.data() as InvoicePayment), id: directSnap.id };
-    }
-  } catch (err) {
-    console.warn('Direct payment lookup notice:', err);
-  }
-
-  // Jika tidak ditemukan secara langsung, cari via kueri di invoicePayments
-  if (!targetPaymentDocRef) {
-    try {
-      const collP = collection(db, INVOICE_PAYMENTS_COLLECTION);
-
-      // Cari berdasarkan transactionId
-      const qTrx = query(collP, where('transactionId', '==', cleanPaymentId), limit(1));
-      const snapTrx = await getDocs(qTrx);
-      if (!snapTrx.empty) {
-        targetPaymentDocRef = snapTrx.docs[0].ref;
-        preloadedPayment = { ...(snapTrx.docs[0].data() as InvoicePayment), id: snapTrx.docs[0].id };
-      } else {
-        // Cari berdasarkan paymentId
-        const qPay = query(collP, where('paymentId', '==', cleanPaymentId), limit(1));
-        const snapPay = await getDocs(qPay);
-        if (!snapPay.empty) {
-          targetPaymentDocRef = snapPay.docs[0].ref;
-          preloadedPayment = { ...(snapPay.docs[0].data() as InvoicePayment), id: snapPay.docs[0].id };
-        } else if (cleanInvoiceId) {
-          // Cari berdasarkan invoiceId
-          const qInv = query(collP, where('invoiceId', '==', cleanInvoiceId), limit(10));
-          const snapInv = await getDocs(qInv);
-          if (!snapInv.empty) {
-            const matchDoc = snapInv.docs.find((d) => {
-              const data = d.data() as InvoicePayment;
-              return (
-                d.id === cleanPaymentId ||
-                data.paymentId === cleanPaymentId ||
-                data.transactionId === cleanPaymentId ||
-                (data.transactionId && cleanPaymentId && (data.transactionId.includes(cleanPaymentId) || cleanPaymentId.includes(data.transactionId)))
-              );
-            }) || snapInv.docs[0];
-
-            targetPaymentDocRef = matchDoc.ref;
-            preloadedPayment = { ...(matchDoc.data() as InvoicePayment), id: matchDoc.id };
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('Query lookup error for invoicePayments:', err);
-    }
-  }
-
-  // 2. Kumpulkan kandidat ID mutasi kas yang perlu dihapus
-  const candidateMutationIds = new Set<string>();
-  if (cleanPaymentId) {
-    candidateMutationIds.add(`MUT_${cleanPaymentId}`);
-    candidateMutationIds.add(cleanPaymentId);
-  }
-  if (preloadedPayment) {
-    if (preloadedPayment.mutationId) candidateMutationIds.add(preloadedPayment.mutationId);
-    if (preloadedPayment.id) {
-      candidateMutationIds.add(preloadedPayment.id);
-      candidateMutationIds.add(`MUT_${preloadedPayment.id}`);
-    }
-    if (preloadedPayment.paymentId) {
-      candidateMutationIds.add(preloadedPayment.paymentId);
-      candidateMutationIds.add(`MUT_${preloadedPayment.paymentId}`);
-    }
-  }
-
-  // Periksa juga jika ada mutasi kas terkait invoiceId ini
-  try {
-    const collM = collection(db, CASH_MUTATIONS_COLLECTION);
-    const qMutInv = query(collM, where('invoiceId', '==', cleanInvoiceId), limit(10));
-    const snapMutInv = await getDocs(qMutInv);
-    snapMutInv.forEach((d) => {
-      candidateMutationIds.add(d.id);
-    });
-  } catch (err) {
-    console.warn('Lookup for cashMutations notice:', err);
-  }
-
-  // 3. Resolve associated PaymentVerificationRequest jika pembayaran berasal dari verifikasi (PAY_PVR_...)
-  let targetPvrDocRef: DocumentReference | null = null;
-  const isPvrPayment = cleanPaymentId.startsWith('PAY_PVR') || 
-    Boolean(preloadedPayment?.id?.startsWith('PAY_PVR')) ||
-    Boolean(preloadedPayment?.paymentId?.startsWith('PAY_PVR'));
-
-  if (isPvrPayment) {
-    try {
-      const collPvr = collection(db, PAYMENT_VERIFICATIONS_COLLECTION);
-      // Query prioritas 1: cari dokumen yang processedPaymentIds-nya memuat cleanPaymentId
-      const qPvr = query(collPvr, where('processedPaymentIds', 'array-contains', cleanPaymentId), limit(1));
-      const snapPvr = await getDocs(qPvr);
-      if (!snapPvr.empty) {
-        targetPvrDocRef = snapPvr.docs[0].ref;
-      } else if (preloadedPayment?.id && preloadedPayment.id !== cleanPaymentId) {
-        // Query prioritas 2: cari dokumen yang processedPaymentIds-nya memuat preloadedPayment.id
-        const qPvr2 = query(collPvr, where('processedPaymentIds', 'array-contains', preloadedPayment.id), limit(1));
-        const snapPvr2 = await getDocs(qPvr2);
-        if (!snapPvr2.empty) {
-          targetPvrDocRef = snapPvr2.docs[0].ref;
-        }
-      }
-
-      // Fallback terverifikasi: pola ID stabil PAY_{safeReqId}_{safeInvId}
-      if (!targetPvrDocRef) {
-        const candidatePId = cleanPaymentId || preloadedPayment?.id || '';
-        const pvrMatch = candidatePId.match(/^PAY_(PVR-[A-Za-z0-9_-]+?)_(.+)$/);
-        if (pvrMatch && pvrMatch[1]) {
-          const directPvrRef = doc(db, PAYMENT_VERIFICATIONS_COLLECTION, pvrMatch[1]);
-          const directPvrSnap = await getDoc(directPvrRef);
-          if (directPvrSnap.exists()) {
-            const pvrData = directPvrSnap.data() as PaymentVerificationRequest;
-            const matchesInv = Array.isArray(pvrData.invoiceIds) && pvrData.invoiceIds.includes(cleanInvoiceId);
-            const matchesPay = Array.isArray(pvrData.processedPaymentIds) && (
-              pvrData.processedPaymentIds.includes(cleanPaymentId) ||
-              (preloadedPayment?.id ? pvrData.processedPaymentIds.includes(preloadedPayment.id) : false)
-            );
-            if (matchesInv || matchesPay) {
-              targetPvrDocRef = directPvrRef;
-            }
-          }
-        }
-      }
-    } catch (pvrErr) {
-      console.warn('[cancelInvoicePayment] Lookup paymentVerificationRequests notice:', pvrErr);
-    }
-
-    if (!targetPvrDocRef) {
-      console.warn(
-        `[cancelInvoicePayment] Pembayaran ${cleanPaymentId} terindikasi dari verifikasi (PAY_PVR), namun dokumen paymentVerificationRequests terkait tidak dapat dipastikan. Pembatalan tagihan tetap diproses tanpa perubahan dokumen verifikasi.`
-      );
-    }
-  }
-
-  return await runTransaction(db, async (transaction) => {
-    // --- TAHAP 1: SELURUH PEMBACAAN (READS) WAJIB DI AWAL TRANSAKSI ---
-    // 1. Baca invoice berdasarkan invoiceId
-    const invSnap = await transaction.get(invoiceDocRef);
-    if (!invSnap.exists()) {
-      throw new Error(`Tagihan dengan ID "${cleanInvoiceId}" tidak ditemukan di database.`);
-    }
-    const currentInv = invSnap.data() as Invoice;
-
-    // 2. Baca payment document jika targetPaymentDocRef ada
-    let currentPay: InvoicePayment | null = null;
-    if (targetPaymentDocRef) {
-      const paySnap = await transaction.get(targetPaymentDocRef);
-      if (paySnap.exists()) {
-        currentPay = { ...(paySnap.data() as InvoicePayment), id: paySnap.id };
-      }
-    }
-
-    // 3. Baca seluruh mutasi kas kandidat sebelum melakukan penulisan apa pun
-    const existingMutationRefsToDelete: DocumentReference[] = [];
-    for (const mutId of candidateMutationIds) {
-      const mRef = doc(db, CASH_MUTATIONS_COLLECTION, mutId);
-      const mSnap = await transaction.get(mRef);
-      if (mSnap.exists()) {
-        existingMutationRefsToDelete.push(mRef);
-      }
-    }
-
-    // 4. Baca dokumen paymentVerificationRequest jika targetPvrDocRef ada (READS FIRST)
-    let currentPvr: PaymentVerificationRequest | null = null;
-    if (targetPvrDocRef) {
-      const pvrSnap = await transaction.get(targetPvrDocRef);
-      if (pvrSnap.exists()) {
-        currentPvr = { ...(pvrSnap.data() as PaymentVerificationRequest), id: pvrSnap.id };
-      }
-    }
-
-    // --- TAHAP 2: KALKULASI & LOGIKA BISNIS ---
-    const nowIso = new Date().toISOString();
-
-    // Fallback jika payment doc tidak ditemukan atau sudah dihapus sebelumnya
-    if (!currentPay) {
-      // Jika tagihan sudah BELUM BAYAR dan tidak ada nilai pembayaran (sudah pernah dibatalkan)
-      if (currentInv.status === 'BELUM BAYAR' && (!currentInv.paidAmount || currentInv.paidAmount === 0)) {
-        return {
-          success: true,
-          invoice: currentInv,
-          cancelledPaymentId: cleanPaymentId,
-          cancelledAmount: 0,
-          cancelledMutationId: '',
-          newPaidAmount: 0,
-          newRemainingAmount: currentInv.amount,
-          newStatus: 'BELUM BAYAR',
-          cancelledVerificationId: currentPvr?.id,
-        };
-      }
-
-      // Jika tagihan masih tercatat LUNAS / SEBAGIAN, pulihkan nilai tagihan menjadi BELUM BAYAR
-      const invTotal = Number(currentInv.amount) || 0;
-      const cancelledAmount = Number(currentInv.paidAmount) || (currentInv.status === 'LUNAS' ? invTotal : 0);
-
-      const updatedInvoice: Invoice = {
-        ...currentInv,
-        paidAmount: 0,
-        remainingAmount: invTotal,
-        status: 'BELUM BAYAR',
-        paidAt: '',
-        transactionId: '',
-        paymentMethod: '',
-        updatedAt: nowIso,
-      };
-
-      // --- TAHAP 3: SELURUH PENULISAN (WRITES) ---
-      for (const mRef of existingMutationRefsToDelete) {
-        transaction.delete(mRef);
-      }
-
-      transaction.set(invoiceDocRef, cleanForFirestore(updatedInvoice), { merge: true });
-
-      // Jika ada targetPvrDocRef dan belum berstatus DIBATALKAN_ADMIN, perbarui juga di fallback
-      if (targetPvrDocRef && currentPvr && currentPvr.status !== 'DIBATALKAN_ADMIN') {
-        const updatedPvr: PaymentVerificationRequest = {
-          ...currentPvr,
-          status: 'DIBATALKAN_ADMIN',
-          cancelledAt: nowIso,
-          cancelledBy: staffName || 'Admin BFA',
-          cancellationReason: reason || 'Pembayaran dibatalkan oleh Admin / Kasir',
-          cancelledPaymentId: cleanPaymentId,
-          updatedAt: nowIso,
-        };
-        transaction.set(targetPvrDocRef, cleanForFirestore(updatedPvr), { merge: true });
-      }
-
-      return {
-        success: true,
-        invoice: updatedInvoice,
-        cancelledPaymentId: cleanPaymentId,
-        cancelledAmount,
-        cancelledMutationId: Array.from(candidateMutationIds)[0] || '',
-        newPaidAmount: 0,
-        newRemainingAmount: invTotal,
-        newStatus: 'BELUM BAYAR',
-        cancelledVerificationId: currentPvr?.id,
-      };
-    }
-
-    // Validasi kepemilikan pembayaran terhadap invoice jika ada
-    if (currentPay.invoiceId && currentPay.invoiceId !== cleanInvoiceId) {
-      throw new Error(`Pembayaran "${currentPay.id || cleanPaymentId}" tidak terdaftar pada tagihan "${cleanInvoiceId}". Transaksi dibatalkan.`);
-    }
-
-    const cancelledAmount = Number(currentPay.amount) || Number(currentInv.paidAmount) || 0;
-    const invTotal = Number(currentInv.amount) || 0;
-    const oldPaidAmount = currentInv.paidAmount !== undefined
-      ? Number(currentInv.paidAmount) || 0
-      : (currentInv.status === 'LUNAS' ? invTotal : 0);
-
-    const newPaidAmount = Math.max(0, oldPaidAmount - cancelledAmount);
-    const newRemainingAmount = Math.max(0, invTotal - newPaidAmount);
-
-    let newStatus: 'LUNAS' | 'SEBAGIAN' | 'BELUM BAYAR';
-    if (newRemainingAmount <= 0) {
-      newStatus = 'LUNAS';
-    } else if (newPaidAmount > 0) {
-      newStatus = 'SEBAGIAN';
-    } else {
-      newStatus = 'BELUM BAYAR';
-    }
-
-    // Hapus payment dari daftar payments jika ada array payments di invoice
-    const updatedPayments = Array.isArray(currentInv.payments)
-      ? currentInv.payments.filter((p) => {
-          const pid = p.paymentId || p.id;
-          return pid !== currentPay!.id && pid !== cleanPaymentId && p.transactionId !== cleanPaymentId;
-        })
-      : undefined;
-
-    const updatedInvoice: Invoice = {
-      ...currentInv,
-      paidAmount: newPaidAmount,
-      remainingAmount: newRemainingAmount,
-      status: newStatus,
-      paidAt: newStatus === 'LUNAS' ? (currentInv.paidAt || nowIso) : '',
-      transactionId: newPaidAmount > 0 ? (currentInv.transactionId || '') : '',
-      paymentMethod: newPaidAmount > 0 ? (currentInv.paymentMethod || '') : '',
-      updatedAt: nowIso,
-      ...(updatedPayments !== undefined ? { payments: updatedPayments } : {}),
-    };
-
-    // --- TAHAP 3: SELURUH PENULISAN (WRITES) ---
-    if (targetPaymentDocRef) {
-      transaction.delete(targetPaymentDocRef);
-    }
-
-    for (const mRef of existingMutationRefsToDelete) {
-      transaction.delete(mRef);
-    }
-
-    transaction.set(invoiceDocRef, cleanForFirestore(updatedInvoice), { merge: true });
-
-    // Perbarui dokumen verifikasi terkait menjadi DIBATALKAN_ADMIN tanpa menghapus histori
-    if (targetPvrDocRef && currentPvr) {
-      const updatedPvr: PaymentVerificationRequest = {
-        ...currentPvr,
-        status: 'DIBATALKAN_ADMIN',
-        cancelledAt: nowIso,
-        cancelledBy: staffName || 'Admin BFA',
-        cancellationReason: reason || 'Pembayaran dibatalkan oleh Admin / Kasir',
-        cancelledPaymentId: currentPay.id || cleanPaymentId,
-        updatedAt: nowIso,
-      };
-      transaction.set(targetPvrDocRef, cleanForFirestore(updatedPvr), { merge: true });
-    }
-
-    return {
-      success: true,
-      invoice: updatedInvoice,
-      cancelledPaymentId: currentPay.id || cleanPaymentId,
-      cancelledAmount,
-      cancelledMutationId: currentPay.mutationId || Array.from(candidateMutationIds)[0] || `MUT_${cleanPaymentId}`,
-      newPaidAmount,
-      newRemainingAmount,
-      newStatus,
-      cancelledVerificationId: currentPvr?.id,
-    };
-  });
+  return await callTrustedBackendJson<CancelPaymentResult>('/invoices/cancel-payment', 'POST', input);
 }
 
 /**
@@ -2019,34 +1639,29 @@ export async function fetchInvoicePaymentsByInvoiceId(invoiceId: string): Promis
   }
 }
 
-// --- SCHEDULE OPERATIONS ---
+// --- SCHEDULE OPERATIONS (ADMIN-ONLY BACKEND-ROUTED — NEW-H-01) ---
 
-export async function saveScheduleToFirestore(schedule: TrainingSchedule): Promise<void> {
-  try {
-    if (!schedule || !schedule.id || typeof schedule.id !== 'string' || !schedule.id.trim()) {
-      return;
-    }
-    const cleanId = schedule.id.trim();
-    const schRef = doc(db, SCHEDULES_COLLECTION, cleanId);
-    await setDoc(schRef, cleanForFirestore(schedule), { merge: true });
-  } catch (error) {
-    console.error('Failed to save schedule to Firestore:', error);
-    throw error;
+export async function saveScheduleToFirestore(schedule: TrainingSchedule): Promise<TrainingSchedule> {
+  if (!schedule || !schedule.date || typeof schedule.date !== 'string') {
+    throw new Error('Data jadwal latihan tidak valid.');
   }
+  const res = await callTrustedBackendJson<{ success: boolean; schedule: TrainingSchedule }>(
+    '/admin/schedules/save',
+    'POST',
+    cleanForFirestore(schedule)
+  );
+  return res.schedule || schedule;
 }
 
 export async function deleteScheduleFromFirestore(scheduleId: string): Promise<void> {
-  try {
-    if (!scheduleId || typeof scheduleId !== 'string' || !scheduleId.trim()) {
-      return;
-    }
-    const cleanId = scheduleId.trim();
-    const schRef = doc(db, SCHEDULES_COLLECTION, cleanId);
-    await deleteDoc(schRef);
-  } catch (error) {
-    console.error('Failed to delete schedule from Firestore:', error);
-    throw error;
+  if (!scheduleId || typeof scheduleId !== 'string' || !scheduleId.trim()) {
+    return;
   }
+  const cleanId = scheduleId.trim();
+  await callTrustedBackendJson<{ success: boolean; deletedScheduleId: string }>(
+    `/admin/schedules/${encodeURIComponent(cleanId)}`,
+    'DELETE'
+  );
 }
 
 export function subscribeToSchedules(
@@ -2127,9 +1742,9 @@ export async function savePaymentVerificationRequest(
     }
     const cleanId = request.id.trim();
     const reqRef = doc(db, PAYMENT_VERIFICATIONS_COLLECTION, cleanId);
-    
+
     // Pemeriksaan idempotency: jika dokumen konfirmasi ini sudah pernah tersimpan,
-    // jangan overwrite atau trigger 'allow update' yang dibatasi untuk Admin saja.
+    // jangan overwrite atau trigger 'allow update' yang dibatasi di Rules.
     try {
       const existingSnap = await getDoc(reqRef);
       if (existingSnap.exists()) {
@@ -2137,16 +1752,31 @@ export async function savePaymentVerificationRequest(
         return;
       }
     } catch (checkErr) {
-      // Abaikan jika error pembacaan awal karena izin baca sebelum dokumen dibuat
       console.warn('[PaymentVerification] Pengecekan idempotensi awal dilewati:', checkErr);
     }
+
+    // Pastikan field terlarang Admin tidak pernah ikut dikirim oleh Client SDK saat create
+    const {
+      verifiedAt: _va,
+      verifiedBy: _vb,
+      rejectionReason: _rr,
+      cancelledAt: _ca,
+      cancelledBy: _cb,
+      cancellationReason: _cr,
+      cancelledPaymentId: _cpi,
+      processedPaymentIds: _ppi,
+      processedMutationIds: _pmi,
+      ...parentCreatableFields
+    } = request;
 
     const nowIso = new Date().toISOString();
     // Gunakan setDoc murni tanpa { merge: true } agar dievaluasi sebagai 'create' pada firestore.rules
     await setDoc(
       reqRef,
       cleanForFirestore({
-        ...request,
+        ...parentCreatableFields,
+        id: cleanId,
+        status: 'MENUNGGU_VERIFIKASI' as const,
         createdAt: request.createdAt || nowIso,
         updatedAt: nowIso,
       })
@@ -2228,236 +1858,22 @@ export async function approvePaymentVerificationTransaction(
   if (!requestId || !requestId.trim()) {
     throw new Error('ID Permintaan verifikasi wajib diisi.');
   }
-
-  const cleanReqId = requestId.trim();
-  const reqRef = doc(db, PAYMENT_VERIFICATIONS_COLLECTION, cleanReqId);
-
-  return await runTransaction(db, async (transaction) => {
-    // 1. Baca dokumen permintaan verifikasi
-    const reqSnap = await transaction.get(reqRef);
-    if (!reqSnap.exists()) {
-      throw new Error(`Permintaan verifikasi ${cleanReqId} tidak ditemukan.`);
-    }
-    const currentReq = reqSnap.data() as PaymentVerificationRequest;
-
-    if (currentReq.status === 'DISETUJUI') {
-      throw new Error(`Permintaan konfirmasi (${currentReq.referenceNumber}) sudah pernah disetujui sebelumnya.`);
-    }
-    if (currentReq.status === 'DITOLAK') {
-      throw new Error(`Permintaan konfirmasi (${currentReq.referenceNumber}) sudah ditolak sebelumnya.`);
-    }
-
-    // Validasi nominal konfirmasi: tolak nol, negatif, tidak valid, NaN, atau bukan angka hingga batas aman
-    const reqAmount = typeof currentReq.amount === 'number' ? currentReq.amount : Number(currentReq.amount);
-    if (isNaN(reqAmount) || !isFinite(reqAmount) || reqAmount <= 0) {
-      throw new Error(
-        `Nominal konfirmasi pembayaran tidak valid (Rp${currentReq.amount ?? 0}). Permintaan tidak dapat disetujui.`
-      );
-    }
-
-    const invoiceIds = currentReq.invoiceIds || [];
-    if (invoiceIds.length === 0) {
-      throw new Error('Tidak ada tagihan terkait yang tercantum dalam permintaan ini.');
-    }
-
-    // 2. Baca seluruh tagihan terkait di awal transaksi (READS FIRST - Batasan ketat Firestore)
-    const invoiceSnaps: { id: string; ref: DocumentReference; data: Invoice }[] = [];
-    for (const invId of invoiceIds) {
-      const cleanInvId = invId.trim();
-      if (!cleanInvId) continue;
-      const invRef = doc(db, INVOICES_COLLECTION, cleanInvId);
-      const invSnap = await transaction.get(invRef);
-      if (invSnap.exists()) {
-        invoiceSnaps.push({
-          id: cleanInvId,
-          ref: invRef,
-          data: invSnap.data() as Invoice,
-        });
-      }
-    }
-
-    if (invoiceSnaps.length === 0) {
-      throw new Error('Tagihan terkait tidak ditemukan di database.');
-    }
-
-    // Hitung total sisa tagihan aktual dari invoice yang dibaca langsung di dalam transaksi
-    interface InvoiceCalc {
-      id: string;
-      ref: DocumentReference;
-      data: Invoice;
-      invTotal: number;
-      currentPaid: number;
-      currentRemaining: number;
-    }
-
-    const invoiceList: InvoiceCalc[] = invoiceSnaps.map(({ id, ref, data }) => {
-      const invTotal = Number(data.amount) || 0;
-      const currentPaid = data.paidAmount !== undefined
-        ? Number(data.paidAmount) || 0
-        : (data.status === 'LUNAS' ? invTotal : 0);
-      const currentRemaining = Math.max(0, invTotal - currentPaid);
-      return {
-        id,
-        ref,
-        data,
-        invTotal,
-        currentPaid,
-        currentRemaining,
-      };
-    });
-
-    const totalActualRemaining = invoiceList.reduce((sum, item) => sum + item.currentRemaining, 0);
-
-    // Jika seluruh invoice telah lunas sebelum verifikasi, batalkan persetujuan secara atomik
-    if (totalActualRemaining <= 0) {
-      throw new Error(
-        `Semua invoice terkait (${invoiceIds.join(', ')}) sudah lunas sebelum verifikasi diproses. ` +
-        `Pembayaran tidak dapat diproses lagi. Silakan periksa kembali data pembayaran Admin.`
-      );
-    }
-
-    // Jika nominal konfirmasi melebihi total sisa tagihan aktual:
-    // Dilarang memasukkan sisa dana ke invoice terakhir & dilarang over-allocation!
-    // Batalkan seluruh transaksi secara atomik tanpa mutasi parsial.
-    if (reqAmount > totalActualRemaining) {
-      throw new Error(
-        `Nominal konfirmasi pembayaran (Rp${reqAmount.toLocaleString('id-ID')}) melebihi ` +
-        `total sisa tagihan aktual yang dapat dibayar (Rp${totalActualRemaining.toLocaleString('id-ID')}). ` +
-        `Transaksi persetujuan dibatalkan secara atomik untuk mencegah kelebihan bayar.`
-      );
-    }
-
-    const nowIso = new Date().toISOString();
-    const timeNow = new Date().toTimeString().slice(0, 8);
-    const dateNow = nowIso.slice(0, 10);
-
-    let remainingToAllocate = reqAmount;
-    const processedPaymentIds: string[] = [];
-    const processedMutationIds: string[] = [];
-
-    // 3. Alokasikan pembayaran ke tagihan & siapkan dokumen pembayaran + mutasi kas
-    for (let i = 0; i < invoiceList.length; i++) {
-      const item = invoiceList[i];
-
-      if (remainingToAllocate <= 0) {
-        break;
-      }
-
-      if (item.currentRemaining <= 0) {
-        // Tagihan sudah lunas, jangan alokasikan apa pun
-        continue;
-      }
-
-      // Setiap alokasi pembayaran ke invoice TIDAK BOLEH melebihi sisa tagihan invoice tersebut
-      const allocation = Math.min(remainingToAllocate, item.currentRemaining);
-
-      if (allocation <= 0) {
-        continue;
-      }
-
-      remainingToAllocate = remainingToAllocate - allocation;
-
-      const newPaid = item.currentPaid + allocation;
-      const newRemaining = Math.max(0, item.invTotal - newPaid);
-      const newStatus: 'LUNAS' | 'SEBAGIAN' | 'BELUM BAYAR' =
-        newRemaining <= 0 ? 'LUNAS' : (newPaid > 0 ? 'SEBAGIAN' : 'BELUM BAYAR');
-
-      // ID Unik Pembayaran & Mutasi yang stabil & idempotent
-      const safeReqId = cleanReqId.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const safeInvId = item.id.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const paymentId = `PAY_${safeReqId}_${safeInvId}`;
-      const mutationId = `MUT_${paymentId}`;
-
-      processedPaymentIds.push(paymentId);
-      processedMutationIds.push(mutationId);
-
-      const paymentDocRef = doc(db, INVOICE_PAYMENTS_COLLECTION, paymentId);
-      const mutationDocRef = doc(db, CASH_MUTATIONS_COLLECTION, mutationId);
-
-      // Dokumen InvoicePayment
-      const paymentRecord: InvoicePayment = {
-        id: paymentId,
-        paymentId,
-        invoiceId: item.id,
-        studentId: item.data.studentId || currentReq.studentId,
-        amount: allocation,
-        date: dateNow,
-        time: timeNow,
-        paymentMethod: currentReq.paymentMethod || 'Transfer Bank',
-        method: currentReq.paymentMethod || 'Transfer Bank',
-        transactionId: currentReq.referenceNumber || `TRX-${paymentId}`,
-        staff: staffName,
-        note: note || `Verifikasi Konfirmasi Orang Tua (${currentReq.referenceNumber}) - ${item.data.type} (${item.data.period})`,
-        mutationId,
-        createdAt: nowIso,
-      };
-
-      // Dokumen CashMutation (Buku Kas)
-      const cashCategory = item.data.type === 'Bulanan' 
-        ? 'SPP Bulanan' 
-        : (item.data.type === 'Latihan' ? 'Iuran Sesi Lapangan' : (item.data.type || 'SPP Bulanan'));
-
-      const cashMutation: CashMutation = {
-        id: mutationId,
-        date: dateNow,
-        time: timeNow,
-        type: 'Pemasukan',
-        category: cashCategory,
-        amount: allocation,
-        note: `Verifikasi Pembayaran ${item.data.type} (${item.data.period}) - ${currentReq.studentName} [Ref: ${currentReq.referenceNumber}]`,
-        method: currentReq.paymentMethod || 'Transfer Bank',
-        staff: staffName,
-        source: 'INVOICE_PAYMENT',
-        invoiceId: item.id,
-        paymentId,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-
-      // Dokumen Invoice Terupdate
-      const updatedInvoice: Invoice = {
-        ...item.data,
-        paidAmount: newPaid,
-        remainingAmount: newRemaining,
-        status: newStatus,
-        paidAt: newStatus === 'LUNAS' ? nowIso : item.data.paidAt,
-        transactionId: currentReq.referenceNumber || item.data.transactionId,
-        paymentMethod: currentReq.paymentMethod || item.data.paymentMethod,
-        updatedAt: nowIso,
-      };
-
-      // Eksekusi atomik writes
-      transaction.set(paymentDocRef, cleanForFirestore(paymentRecord));
-      transaction.set(mutationDocRef, cleanForFirestore(cashMutation));
-      transaction.set(item.ref, cleanForFirestore(updatedInvoice), { merge: true });
-    }
-
-    if (processedPaymentIds.length === 0) {
-      throw new Error('Tidak ada alokasi pembayaran yang berhasil diproses untuk tagihan terkait.');
-    }
-
-    if (remainingToAllocate > 0) {
-      throw new Error(
-        `Terdapat sisa pembayaran Rp${remainingToAllocate.toLocaleString('id-ID')} yang belum teralokasi. ` +
-        `Transaksi persetujuan dibatalkan secara atomik.`
-      );
-    }
-
-    // 4. Perbarui status dokumen verifikasi menjadi DISETUJUI
-    const updatedRequest: PaymentVerificationRequest = {
-      ...currentReq,
-      status: 'DISETUJUI',
-      verifiedAt: nowIso,
-      verifiedBy: staffName,
-      processedPaymentIds,
-      processedMutationIds,
-      updatedAt: nowIso,
-    };
-
-    transaction.set(reqRef, cleanForFirestore(updatedRequest), { merge: true });
-
-    return updatedRequest;
+  const res = await callTrustedBackendJson<{
+    success: boolean;
+    request?: PaymentVerificationRequest;
+    verificationRequest?: PaymentVerificationRequest;
+    processedInvoices?: Invoice[];
+    createdPayments?: any[];
+  }>('/payment-verifications/approve', 'POST', {
+    requestId: requestId.trim(),
+    verifiedBy: staffName,
+    notes: note,
   });
+  const updatedRequest = res.request || res.verificationRequest;
+  if (!updatedRequest) {
+    throw new Error('Server tidak mengembalikan dokumen verifikasi yang diperbarui.');
+  }
+  return updatedRequest;
 }
 
 export interface RejectVerificationInput {
@@ -2473,26 +1889,11 @@ export async function rejectPaymentVerificationRequest(
   if (!requestId || !requestId.trim()) {
     throw new Error('ID Permintaan verifikasi wajib diisi.');
   }
-  const cleanReqId = requestId.trim();
-  const reqRef = doc(db, PAYMENT_VERIFICATIONS_COLLECTION, cleanReqId);
-
-  const reqSnap = await getDoc(reqRef);
-  if (!reqSnap.exists()) {
-    throw new Error(`Permintaan verifikasi ${cleanReqId} tidak ditemukan.`);
-  }
-
-  const nowIso = new Date().toISOString();
-  await setDoc(
-    reqRef,
-    cleanForFirestore({
-      status: 'DITOLAK',
-      rejectionReason: reason || 'Bukti transfer tidak sesuai / dana belum masuk rekening kasir.',
-      verifiedAt: nowIso,
-      verifiedBy: staffName,
-      updatedAt: nowIso,
-    }),
-    { merge: true }
-  );
+  await callTrustedBackendJson('/payment-verifications/reject', 'POST', {
+    requestId: requestId.trim(),
+    reason,
+    staffName,
+  });
 }
 
 // Initial online data seeding guard
