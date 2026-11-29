@@ -1,6 +1,5 @@
 {
   "projects": {
-    "default": "demo-bfa-hub",
-    "staging": "bfa-hub-staging"
+    "default": "demo-bfa-hub"
   }
 }
