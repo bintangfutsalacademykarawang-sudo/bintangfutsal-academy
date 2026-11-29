@@ -41,50 +41,49 @@ async function runStagingTestSuite() {
     assertStagingBackendIsolation('production');
     assert(false, '1.1 Eksekusi langsung ke production harus ditolak keras');
   } catch (err: any) {
-    assert(err.message.includes('future-wonder-jwh4c DITOLAK'), '1.1 Eksekusi langsung ke target production ditolak keras (Fail-Closed)');
+    assert(err.message.includes('bfa-hub-production-2026'), '1.1 Eksekusi langsung ke target production ditolak keras (Fail-Closed)');
   }
 
   try {
-    assertStagingBackendIsolation('staging');
-    assert(true, '1.2 Eksekusi pada target staging diizinkan');
+    assertStagingBackendIsolation('legacy');
+    assert(true, '1.2 Eksekusi pada target legacy diizinkan');
   } catch (err: any) {
-    assert(false, '1.2 Eksekusi pada target staging gagal', err.message);
+    assert(false, '1.2 Eksekusi pada target legacy gagal', err.message);
   }
 
   // -------------------------------------------------------------------------
-  // GRUP 2: AUTENTIKASI ADMIN & GUARD AKUN NON-AKTIF (NEGATIVE)
+  // GRUP 2: ENDPOINT ADMIN SERVER-SIDE LAMA DINONAKTIFKAN (FAIL-CLOSED)
   // -------------------------------------------------------------------------
-  console.log('\n[Grup 2] Pengujian Autentikasi Admin & Guard Akun Non-Aktif (Negative):');
+  console.log('\n[Grup 2] Pengujian Penonaktifan Login Admin Server-Side (Fail-Closed):');
   const store = new InMemoryBackendStore();
-  const service = new TrustedBackendService(store, 'staging');
+  const lockedDefaultService = new TrustedBackendService(store, 'legacy');
+  assert(
+    lockedDefaultService.isRegistrationEnabled() === false,
+    '2.0 Default TrustedBackendService mengunci pendaftaran siswa baru (fail-closed)'
+  );
+  const service = new TrustedBackendService(store, 'legacy', { allowRegistrationForTest: true });
 
-  const adminActiveRes = await service.authenticateAdminAndIssueToken({
-    email: 'admin@bfa.my.id',
-    password: 'adminbfa',
-    isActive: true,
-  });
-  assert(adminActiveRes.success === true && adminActiveRes.user?.claims.admin === true, '2.1 Admin aktif berhasil login');
-
-  const adminInactiveRes = await service.authenticateAdminAndIssueToken({
-    email: 'admin@bfa.my.id',
-    password: 'adminbfa',
-    isActive: false,
-  });
-  assert(adminInactiveRes.success === false && adminInactiveRes.status === 'INACTIVE_ACCOUNT', '2.2 [NEGATIVE] Admin non-aktif ditolak login (INACTIVE_ACCOUNT)');
-
-  const adminWrongPassRes = await service.authenticateAdminAndIssueToken({
-    email: 'admin@bfa.my.id',
-    password: 'salahPasswordAdmin',
-    isActive: true,
-  });
-  assert(adminWrongPassRes.success === false && adminWrongPassRes.status === 'INVALID_CREDENTIALS', '2.3 [NEGATIVE] Password admin salah ditolak');
+  let adminDeprecatedBlocked = false;
+  try {
+    await service.authenticateAdminAndIssueToken({
+      email: 'admin@example.invalid',
+      password: 'adminbfa',
+      isActive: true,
+    });
+  } catch (err: any) {
+    adminDeprecatedBlocked = String(err?.message || '').includes('NOT_IMPLEMENTED');
+  }
+  assert(
+    adminDeprecatedBlocked,
+    '2.1 [SECURITY] authenticateAdminAndIssueToken dinonaktifkan (NOT_IMPLEMENTED; Admin & Pelatih wajib Firebase Auth Client SDK)'
+  );
 
   // -------------------------------------------------------------------------
   // GRUP 3: PENDAFTARAN SISWA & ATOMIC COUNTER & CONCURRENCY
   // -------------------------------------------------------------------------
   console.log('\n[Grup 3] Pengujian Atomic Counter & Pendaftaran Siswa (Concurrent Race-Condition Test):');
   const initialCounter = await store.getStudentCounter();
-  assert(initialCounter === INITIAL_CONFIRMED_SEQUENCE && initialCounter === 38, '3.1 Baseline counter NIS terverifikasi persis pada angka 38');
+  assert(initialCounter === INITIAL_CONFIRMED_SEQUENCE && initialCounter === 83, '3.1 Baseline counter NIS terverifikasi persis pada angka 83');
 
   // Registrasi 2 siswa bersamaan secara konkuren (Concurrent registrations)
   const [concReg1, concReg2] = await Promise.all([
@@ -111,11 +110,11 @@ async function runStagingTestSuite() {
   ]);
 
   assert(
-    (concReg1.generatedId === 'BFA-039' && concReg2.generatedId === 'BFA-040') ||
-    (concReg1.generatedId === 'BFA-040' && concReg2.generatedId === 'BFA-039'),
+    (concReg1.generatedId === 'BFA-084' && concReg2.generatedId === 'BFA-085') ||
+    (concReg1.generatedId === 'BFA-085' && concReg2.generatedId === 'BFA-084'),
     '3.2 [ATOMIC] Registrasi konkuren menghasilkan ID unik berurutan tanpa tabrakan'
   );
-  assert(await store.getStudentCounter() === 40, '3.3 Counter akhir database tepat bernilai 40');
+  assert(await store.getStudentCounter() === 85, '3.3 Counter akhir database tepat bernilai 85');
 
   // Validasi Input Kosong (Negative)
   try {
@@ -162,18 +161,26 @@ async function runStagingTestSuite() {
     jerseyNumber: 9,
   }, 'admin');
 
-  // Parent login tanpa studentId, mendeteksi multiple children
+  // NEW-M-02: Parent login tanpa studentId WAJIB ditolak seragam tanpa membocorkan daftar anak/MULTIPLE_CHILDREN
   const siblingCheck = await service.authenticateParentAndIssueToken({
     phone: '081234567890',
   });
-  assert(siblingCheck.status === 'MULTIPLE_CHILDREN', '4.1 Mendeteksi saudara kandung (MULTIPLE_CHILDREN)');
+  assert(
+    siblingCheck.success === false &&
+      siblingCheck.status === 'INVALID_CREDENTIALS' &&
+      siblingCheck.siblings === undefined,
+    '4.1 [ANTI-ENUMERATION] Login hanya dengan no HP ditolak seragam tanpa membocorkan saudara kandung'
+  );
 
   // [NEGATIVE]: Parent mencoba memaksa masuk ke studentId yang TIDAK terkait dengan nomor WhatsApp-nya (misal BFA-001 Andra)
   const unauthorizedChildAccess = await service.authenticateParentAndIssueToken({
     phone: '081234567890',
     studentId: 'BFA-001', // Milik Bpk. Bambang, bukan Ridwan
   });
-  assert(unauthorizedChildAccess.success === false && unauthorizedChildAccess.status === 'NOT_FOUND', '4.2 [NEGATIVE] Parent tidak dapat mengakses ID anak yang tidak terdaftar pada nomor WhatsApp-nya');
+  assert(
+    unauthorizedChildAccess.success === false && unauthorizedChildAccess.status === 'INVALID_CREDENTIALS',
+    '4.2 [NEGATIVE] Parent tidak dapat mengakses ID anak yang tidak terdaftar pada nomor WhatsApp-nya (uniform INVALID_CREDENTIALS)'
+  );
 
   // Login sah untuk Farhan (BFA-041)
   const loginFarhan = await service.authenticateParentAndIssueToken({

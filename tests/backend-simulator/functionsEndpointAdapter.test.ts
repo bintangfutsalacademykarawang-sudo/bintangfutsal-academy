@@ -10,6 +10,11 @@ import {
   EMULATOR_AUTH_PORT,
   EMULATOR_FIRESTORE_HOST,
   EMULATOR_FIRESTORE_PORT,
+  assertForbiddenCloudTargetEnvAbsent,
+  assertTrustedBackendIsolationGuard,
+  assertEmulatorSuiteReachable,
+  isEmulatorBlockedError,
+  isTrustedAdminSdkLoaded,
   getTrustedAdminInstance,
   cleanupSyntheticBackendData,
 } from './trustedBackend';
@@ -20,17 +25,7 @@ import {
   assertFunctionsLoopbackGuard,
   RunningFunctionsServer,
 } from './functionsEndpointAdapter';
-import {
-  setupEmulatorAuthClient,
-  signInSyntheticAccount,
-  createSyntheticAccount,
-  SyntheticUserSpec,
-} from '../emulator-auth-helper';
-
-process.env.GCLOUD_PROJECT = EMULATOR_PROJECT_ID;
-process.env.FIREBASE_PROJECT = EMULATOR_PROJECT_ID;
-process.env.FIREBASE_AUTH_EMULATOR_HOST = `${EMULATOR_AUTH_HOST}:${EMULATOR_AUTH_PORT}`;
-process.env.FIRESTORE_EMULATOR_HOST = `${EMULATOR_FIRESTORE_HOST}:${EMULATOR_FIRESTORE_PORT}`;
+import type { SyntheticUserSpec } from '../emulator-auth-helper';
 
 // Tracking untuk pembersihan sintetis
 const tracker = {
@@ -65,6 +60,15 @@ async function runTest(name: string, fn: () => Promise<void>): Promise<void> {
 }
 
 async function main() {
+  // 1. Tolak target cloud / kredensial SEBELUM menyentuh default env maupun memuat SDK/server
+  assertForbiddenCloudTargetEnvAbsent();
+
+  // 2. Tetapkan default emulator lokal hanya bila belum disetel (tidak menutupi env ilegal)
+  process.env.GCLOUD_PROJECT ||= EMULATOR_PROJECT_ID;
+  process.env.FIREBASE_PROJECT ||= EMULATOR_PROJECT_ID;
+  process.env.FIREBASE_AUTH_EMULATOR_HOST ||= `${EMULATOR_AUTH_HOST}:${EMULATOR_AUTH_PORT}`;
+  process.env.FIRESTORE_EMULATOR_HOST ||= `${EMULATOR_FIRESTORE_HOST}:${EMULATOR_FIRESTORE_PORT}`;
+
   console.log('======================================================================');
   console.log('BFA HUB — SUITE UJI INTEGRASI FUNCTIONS ENDPOINT LOKAL (TAHAP 5B-7C)');
   console.log(`Target Project: ${EMULATOR_PROJECT_ID}`);
@@ -72,11 +76,19 @@ async function main() {
   console.log('Mode: STRICT LOCAL-ONLY · EMULATOR-ONLY · ZERO CLOUD/PRODUCTION');
   console.log('======================================================================\n');
 
-  // Preflight isolation check
+  // 3. Strict loopback isolation guard + 4. Auth & Firestore identity preflight (<=1500ms)
+  //    WAJIB lulus SEBELUM memuat Admin SDK, Client SDK, maupun menjalankan server Functions
+  assertTrustedBackendIsolationGuard();
   assertFunctionsLoopbackGuard(FUNCTIONS_EMULATOR_HOST, FUNCTIONS_EMULATOR_PORT);
+  await assertEmulatorSuiteReachable({ requireAuth: true, requireFirestore: true, timeoutMs: 1500 });
+  assert(
+    isTrustedAdminSdkLoaded() === false,
+    'Preflight invariant: Firebase Admin SDK belum boleh dimuat sebelum seluruh preflight lulus'
+  );
+
   const { db, auth: adminAuth } = getTrustedAdminInstance();
 
-  // 1. Jalankan server endpoint Functions lokal
+  // 1. Jalankan server endpoint Functions lokal (setelah preflight lulus)
   let functionsServer: RunningFunctionsServer;
   try {
     functionsServer = await startFunctionsEndpointServer(FUNCTIONS_EMULATOR_HOST, FUNCTIONS_EMULATOR_PORT);
@@ -86,7 +98,12 @@ async function main() {
     process.exit(1);
   }
 
-  // 2. Siapkan Akun Pengguna Sintetis untuk Pengujian Token Asli
+  // 2. Dynamic import emulator-auth-helper (Firebase Client SDK) SETELAH preflight lulus
+  const {
+    setupEmulatorAuthClient,
+    signInSyntheticAccount,
+    createSyntheticAccount,
+  } = await import('../emulator-auth-helper');
   const { auth: clientAuth } = setupEmulatorAuthClient(`test-functions-runner-${Date.now()}`);
 
   // Akun Admin Sintetis
@@ -460,6 +477,10 @@ async function main() {
       console.log(`[CLEANUP AUDIT] Auth users dihapus: ${cleanupReport.deletedAuthUsers}`);
       console.log(`[CLEANUP AUDIT] Sisa akun di Auth Emulator: ${cleanupReport.remainingAuthUsersCount}`);
 
+      assert(
+        cleanupReport.cleanupErrors.length === 0,
+        `Cleanup gagal tanpa toleransi silent error: ${cleanupReport.cleanupErrors.join('; ')}`
+      );
       assert(cleanupReport.remainingAuthUsersCount === 0, `Sisa akun di Auth Emulator HARUS 0, didapat ${cleanupReport.remainingAuthUsersCount}`);
     });
 
@@ -485,6 +506,10 @@ async function main() {
 }
 
 main().catch(err => {
+  if (isEmulatorBlockedError(err)) {
+    console.error(`[BLOCKED] ${err.message}`);
+    process.exit(2);
+  }
   console.error('Fatal unhandled error in test suite:', err);
   process.exit(1);
 });

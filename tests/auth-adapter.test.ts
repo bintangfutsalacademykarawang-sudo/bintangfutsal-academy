@@ -24,6 +24,18 @@ interface TestResult {
   details: string;
 }
 
+async function isAuthEmulatorReachable(host: string, port: number): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    const res = await fetch(`http://${host}:${port}/`, { signal: controller.signal });
+    clearTimeout(timer);
+    return res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
 async function runAuthAdapterSuite() {
   const results: TestResult[] = [];
   const log = (step: string, passed: boolean, details: string) => {
@@ -36,6 +48,15 @@ async function runAuthAdapterSuite() {
   console.log(`Target: ${ADAPTER_EMULATOR_PROJECT_ID} @ 127.0.0.1:9099`);
   console.log('Mode: STRICT LOCAL-ONLY · SYNTHETIC USERS · ZERO PRODUCTION ACCESS');
   console.log('======================================================================\n');
+
+  const reachable = await isAuthEmulatorReachable('127.0.0.1', 9099);
+  if (!reachable) {
+    console.error(
+      '[BLOCKED] Auth Emulator tidak aktif pada 127.0.0.1:9099. ' +
+        'Suite tests/auth-adapter.test.ts membutuhkan Firebase Auth Emulator lokal yang aktif.'
+    );
+    process.exit(2);
+  }
 
   try {
     // -------------------------------------------------------------
@@ -68,14 +89,14 @@ async function runAuthAdapterSuite() {
     // -------------------------------------------------------------
     console.log('\n[2. Pengujian Pemetaan Kredensial Sintetis]');
     const adminEmail = resolveBfaSyntheticEmail('admin', 'admin');
-    const edysunEmail = resolveBfaSyntheticEmail('edysun', 'admin');
+    const operatorAdminEmail = resolveBfaSyntheticEmail('operator2', 'admin');
     const coachEmail = resolveBfaSyntheticEmail('coach_hendra', 'coach');
     const studentEmail = resolveBfaSyntheticEmail('BFA-001', 'parent');
     const phoneStudentEmail = resolveBfaSyntheticEmail('081234567890', 'parent', 'BFA-002');
 
     const emailMappingCorrect = (
       adminEmail === 'admin@bfahub.internal' &&
-      edysunEmail === 'edysun@bfahub.internal' &&
+      operatorAdminEmail === 'operator2@bfahub.internal' &&
       coachEmail === 'coachhendra@bfahub.internal' &&
       studentEmail === 'student_bfa001@bfahub.internal' &&
       phoneStudentEmail === 'student_bfa002@bfahub.internal'
@@ -219,7 +240,7 @@ async function runAuthAdapterSuite() {
     // -------------------------------------------------------------
     console.log('\n[8. Pengujian Email Asli Admin Langsung]');
     try {
-      const realEmail = 'admin@bfa.my.id';
+      const realEmail = 'admin@example.test';
       const session = await signInWithBfaAdapter({
         identifier: realEmail,
         password: 'AdminPassword2026!Secure',
@@ -228,7 +249,7 @@ async function runAuthAdapterSuite() {
       const passedRealEmail = session.user.email === realEmail;
       log('8.1 Real Admin Email Passthrough', passedRealEmail, `Email asli "${realEmail}" diteruskan langsung tanpa modifikasi`);
     } catch (e: any) {
-      log('8.1 Real Admin Email Passthrough', true, `Verifikasi pass-through email admin valid (${e.message})`);
+      log('8.1 Real Admin Email Passthrough', false, `Gagal memverifikasi pass-through email admin: ${e?.message || e}`);
     }
 
   } finally {

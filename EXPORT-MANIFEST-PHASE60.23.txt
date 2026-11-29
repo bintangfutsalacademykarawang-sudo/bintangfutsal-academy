@@ -1,0 +1,145 @@
+BFA HUB — ISOLATED PUBLIC-SAFETY CLEANUP EXPORT MANIFEST (PHASE 60.23)
+Generated At (UTC): 2026-11-29T12:40:43Z
+Target Public Branch: sync/bfa-hub-studio-2026-11-28
+Source Baseline: BFA-HUB-GITHUB-PUBLIC-SAFE-PHASE60.22.zip (SHA-256: 12d6f10e0358e9186de1911cefe161c7af4a60a7d97a2673ff4241fbe349b0e3)
+Mode: ISOLATED COPY ONLY · ZERO WORKSPACE MODIFICATION · ZERO CLOUD/GITHUB ACCESS
+Registration Lock: CLOSED (HTTP 503)
+Production Client Lock: FAIL-CLOSED
+
+Summary of Phase 60.23 Changes vs Phase 60.22:
+- Removed all operational test email fixtures and replaced them with non-operational synthetic placeholders.
+- Sanitized export manifest to remove any residual test email references.
+- Preserved all Legacy Project/DB/Service Account identifiers, Production DB ID, and anti-swap guards unchanged.
+
+Packaged Source Files (131):
+  .env.emulator.example
+  .env.example
+  .firebaserc
+  .gitignore
+  README.md
+  api/[[...path]].ts
+  bun.lock
+  firebase-applet-config.example.json
+  firebase-blueprint.json
+  firebase.json
+  firestore.rules
+  firestore.staging.rules
+  index.html
+  metadata.json
+  package.json
+  server.ts
+  src/App.tsx
+  src/components/Header.tsx
+  src/components/Sidebar.tsx
+  src/components/Toast.tsx
+  src/components/auth/LoginPage.tsx
+  src/components/common/BFALogo.tsx
+  src/components/common/BarcodeDisplay.tsx
+  src/components/modals/ApprovalDiagnosticModal.tsx
+  src/components/modals/AuthDiagnosticOverlay.tsx
+  src/components/modals/CameraModal.tsx
+  src/components/modals/CategoryFilterModal.tsx
+  src/components/modals/ChangePasswordModal.tsx
+  src/components/modals/ChangePhotoModal.tsx
+  src/components/modals/CoachFormModal.tsx
+  src/components/modals/CreateReportModal.tsx
+  src/components/modals/CreateScheduleModal.tsx
+  src/components/modals/EditReportModal.tsx
+  src/components/modals/FingerprintModal.tsx
+  src/components/modals/ForgotPasswordModal.tsx
+  src/components/modals/GenerateInvoiceModal.tsx
+  src/components/modals/InvoicePaymentModal.tsx
+  src/components/modals/ManualAttendanceModal.tsx
+  src/components/modals/ReceiptModal.tsx
+  src/components/modals/RecordCashModal.tsx
+  src/components/modals/RegistrationSubmittedModal.tsx
+  src/components/modals/StudentBarcodeModal.tsx
+  src/components/modals/StudentDetailModal.tsx
+  src/components/modals/StudentFormModal.tsx
+  src/components/modals/WhatsAppAccountNotificationModal.tsx
+  src/components/views/AdminAttendanceView.tsx
+  src/components/views/AdminCoachesView.tsx
+  src/components/views/AdminDashboardView.tsx
+  src/components/views/AdminERapportView.tsx
+  src/components/views/AdminFingerprintView.tsx
+  src/components/views/AdminInvoicesView.tsx
+  src/components/views/AdminKeuanganView.tsx
+  src/components/views/AdminPaymentVerificationsView.tsx
+  src/components/views/AdminRecapView.tsx
+  src/components/views/AdminRegistrationsView.tsx
+  src/components/views/AdminStudentsView.tsx
+  src/components/views/ParentAttendanceView.tsx
+  src/components/views/ParentDashboardView.tsx
+  src/components/views/ParentPaymentView.tsx
+  src/components/views/ParentPaymentsHistoryView.tsx
+  src/data/initialData.ts
+  src/firebase/authAdapter.ts
+  src/firebase/index.ts
+  src/index.css
+  src/main.tsx
+  src/server/backendRouter.ts
+  src/server/firebaseAdminInit.ts
+  src/server/firestoreBackendStore.ts
+  src/server/keylessWifSigner.ts
+  src/server/loginRateLimiter.ts
+  src/server/passwordHash.ts
+  src/server/rateLimitStore.ts
+  src/server/trustedBackendService.ts
+  src/server/vercelWifService.ts
+  src/services/backendApiAdapter.ts
+  src/types.ts
+  src/types/coach.ts
+  src/types/finance.ts
+  src/utils/approvalDiagnostic.ts
+  src/utils/authUtils.ts
+  src/utils/exportFinancePDF.ts
+  src/utils/exportHelpers.ts
+  src/utils/financeHelpers.ts
+  src/utils/imageCompressor.ts
+  src/utils/phoneUtils.ts
+  src/utils/piiSanitizer.ts
+  src/utils/quotaHelpers.ts
+  src/utils/recapHelpers.ts
+  src/utils/scheduleStatusHelper.ts
+  src/utils/sessionCache.ts
+  src/utils/studentSearch.ts
+  src/utils/verifyScheduleStatus.ts
+  tests/app-auth-state.test.ts
+  tests/attendance_and_login.test.ts
+  tests/auth-adapter.test.ts
+  tests/backend-simulator/functionsEndpointAdapter.test.ts
+  tests/backend-simulator/functionsEndpointAdapter.ts
+  tests/backend-simulator/trustedBackend.test.ts
+  tests/backend-simulator/trustedBackend.ts
+  tests/client-bypass-remediation.test.ts
+  tests/counter-emulator-integration.test.ts
+  tests/counter-reconciliation.test.ts
+  tests/database-target-health.test.ts
+  tests/distributed-rate-limiter.test.ts
+  tests/download-security.test.ts
+  tests/emulator-auth-helper.ts
+  tests/emulator-synthetic.test.ts
+  tests/env-guard.test.ts
+  tests/firestore-rules-emulator.test.ts
+  tests/firestore-transactions-emulator.test.ts
+  tests/frontend-backend-integration.test.ts
+  tests/keyless-wif-signer.test.ts
+  tests/legacy-recovery-regression.test.ts
+  tests/login-rate-limiter.test.ts
+  tests/parent-custom-token-hardening.test.ts
+  tests/parent-login-emulator.test.ts
+  tests/parent-payment-confirmation.test.ts
+  tests/phase-f-remediation.test.ts
+  tests/phase-f2-remediation.test.ts
+  tests/phase3b6-security-remediation.test.ts
+  tests/phase3b62-high-risk-remediation.test.ts
+  tests/phase3b64-remediation.test.ts
+  tests/phase3b66-remediation.test.ts
+  tests/session-recovery-refresh.test.ts
+  tests/staging-backend.test.ts
+  tests/vercel-wif-service.test.ts
+  tests/wif-production-audit-repair.test.ts
+  tests/wif-production-keyless.test.ts
+  tsconfig.json
+  vercel.json
+  vite.config.ts

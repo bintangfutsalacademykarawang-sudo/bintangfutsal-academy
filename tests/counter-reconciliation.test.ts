@@ -1,5 +1,10 @@
 import { INITIAL_CONFIRMED_SEQUENCE } from '../src/firebase';
 import { Student, RegistrationStatus } from '../src/types';
+import {
+  FirestoreBackendStore,
+  STUDENT_COUNTER_FLOOR_SEQUENCE,
+  resolveEffectiveStudentCounterSequence,
+} from '../src/server/firestoreBackendStore';
 
 interface TestResult {
   title: string;
@@ -61,8 +66,8 @@ function runCounterReconciliationUnitTests() {
 
   // Test 1: Ground-truth sequence baseline constant
   record(
-    'Kasus 1.1: Baseline Sequence Ground-Truth bernilai 38',
-    INITIAL_CONFIRMED_SEQUENCE === 38,
+    'Kasus 1.1: Baseline Sequence Ground-Truth bernilai 83',
+    INITIAL_CONFIRMED_SEQUENCE === 83,
     `INITIAL_CONFIRMED_SEQUENCE: ${INITIAL_CONFIRMED_SEQUENCE}`
   );
 
@@ -170,6 +175,265 @@ function runCounterReconciliationUnitTests() {
     rejectedStudent.registrationStatus === 'DITOLAK' && rejectedStudent.status === 'Non-Aktif',
     `Rejected registrationStatus: ${rejectedStudent.registrationStatus}, Status: ${rejectedStudent.status}`
   );
+}
+
+/**
+ * Mock Firestore in-memory terisolasi (0 koneksi cloud, 0 alokasi ID siswa sungguhan)
+ * untuk menguji FirestoreBackendStore.getStudentCounter, setStudentCounter, dan registerStudentAtomic.
+ */
+function createIsolatedMockFirestoreDb(initialCollections: Record<string, Record<string, Record<string, any>>> = {}) {
+  const store = new Map<string, Record<string, any>>();
+
+  for (const [colPath, docs] of Object.entries(initialCollections)) {
+    for (const [docId, docData] of Object.entries(docs)) {
+      store.set(`${colPath}/${docId}`, { ...docData });
+    }
+  }
+
+  function makeDocRef(fullPath: string): any {
+    const parts = fullPath.split('/');
+    const docId = parts[parts.length - 1];
+    return {
+      id: docId,
+      path: fullPath,
+      get: async () => {
+        const data = store.get(fullPath);
+        return {
+          id: docId,
+          exists: data !== undefined,
+          data: () => (data ? { ...data } : undefined),
+        };
+      },
+      set: async (payload: Record<string, any>, options?: { merge?: boolean }) => {
+        const existing = store.get(fullPath);
+        store.set(fullPath, options?.merge && existing ? { ...existing, ...payload } : { ...payload });
+      },
+      collection: (subName: string) => makeCollectionRef(`${fullPath}/${subName}`),
+    };
+  }
+
+  function makeCollectionRef(colPath: string): any {
+    return {
+      path: colPath,
+      doc: (docId: string) => makeDocRef(`${colPath}/${docId}`),
+      get: async () => {
+        const prefix = `${colPath}/`;
+        const matched: Array<{ id: string; data: () => Record<string, any> }> = [];
+        for (const [p, v] of store.entries()) {
+          if (p.startsWith(prefix)) {
+            const rest = p.slice(prefix.length);
+            if (!rest.includes('/')) {
+              matched.push({ id: rest, data: () => ({ ...v }) });
+            }
+          }
+        }
+        return {
+          forEach: (cb: (snap: { id: string; data: () => Record<string, any> }) => void) => {
+            matched.forEach(cb);
+          },
+        };
+      },
+    };
+  }
+
+  const db: any = {
+    _store: store,
+    collection: (colName: string) => makeCollectionRef(colName),
+    runTransaction: async <T>(fn: (tx: any) => Promise<T>): Promise<T> => {
+      const stagedWrites: Array<{ path: string; payload: Record<string, any>; merge: boolean }> = [];
+      const tx = {
+        get: async (ref: any) => ref.get(),
+        set: (ref: any, payload: Record<string, any>, options?: { merge?: boolean }) => {
+          stagedWrites.push({ path: ref.path, payload, merge: Boolean(options?.merge) });
+        },
+      };
+      const result = await fn(tx);
+      for (const w of stagedWrites) {
+        const existing = store.get(w.path);
+        store.set(w.path, w.merge && existing ? { ...existing, ...w.payload } : { ...w.payload });
+      }
+      return result;
+    },
+  };
+
+  return db;
+}
+
+function createBoundStoreInstance(mockDb: any, registrationEnabled: boolean): any {
+  return {
+    db: mockDb,
+    isRegistrationEnabled: () => registrationEnabled,
+  };
+}
+
+async function runR05CounterConsistencyTests() {
+  console.log('\n--- PENGUJIAN R-05: KONSISTENSI COUNTER FIRESTOREBACKENDSTORE (MOCK LOKAL) ---');
+
+  // Helper pure checks
+  record(
+    'R-05.0: Floor minimum STUDENT_COUNTER_FLOOR_SEQUENCE bernilai 83',
+    STUDENT_COUNTER_FLOOR_SEQUENCE === 83 && resolveEffectiveStudentCounterSequence(null) === 83,
+    `Floor: ${STUDENT_COUNTER_FLOOR_SEQUENCE}`
+  );
+
+  // 1. value lebih besar daripada lastSequence
+  const dbValueHigher = createIsolatedMockFirestoreDb({
+    system: { student_counter: { value: 95, lastSequence: 88 } },
+  });
+  const effValueHigher = await FirestoreBackendStore.prototype.getStudentCounter.call(
+    createBoundStoreInstance(dbValueHigher, false)
+  );
+  record(
+    'R-05.1: getStudentCounter() memilih value (95) saat value > lastSequence (88)',
+    effValueHigher === 95,
+    `Hasil getStudentCounter: ${effValueHigher}`
+  );
+
+  // 2. lastSequence lebih besar daripada value
+  const dbLastSeqHigher = createIsolatedMockFirestoreDb({
+    system: { student_counter: { value: 86, lastSequence: 92 } },
+  });
+  const effLastSeqHigher = await FirestoreBackendStore.prototype.getStudentCounter.call(
+    createBoundStoreInstance(dbLastSeqHigher, false)
+  );
+  record(
+    'R-05.2: getStudentCounter() memilih lastSequence (92) saat lastSequence > value (86)',
+    effLastSeqHigher === 92,
+    `Hasil getStudentCounter: ${effLastSeqHigher}`
+  );
+
+  // 3. Kedua field null atau tidak tersedia (dokumen ada dengan null & dokumen tidak ada)
+  const dbNullFields = createIsolatedMockFirestoreDb({
+    system: { student_counter: { value: null, lastSequence: null } },
+  });
+  const effNullFields = await FirestoreBackendStore.prototype.getStudentCounter.call(
+    createBoundStoreInstance(dbNullFields, false)
+  );
+  const dbMissingDoc = createIsolatedMockFirestoreDb({});
+  const effMissingDoc = await FirestoreBackendStore.prototype.getStudentCounter.call(
+    createBoundStoreInstance(dbMissingDoc, false)
+  );
+  record(
+    'R-05.3: getStudentCounter() mengembalikan floor 83 saat kedua field null atau dokumen tidak tersedia',
+    effNullFields === 83 && effMissingDoc === 83,
+    `Null fields: ${effNullFields}, Missing doc: ${effMissingDoc}`
+  );
+
+  // 4. Nilai di bawah floor 83
+  const dbBelowFloor = createIsolatedMockFirestoreDb({
+    system: { student_counter: { value: 38, lastSequence: 39 } },
+  });
+  const effBelowFloor = await FirestoreBackendStore.prototype.getStudentCounter.call(
+    createBoundStoreInstance(dbBelowFloor, false)
+  );
+  record(
+    'R-05.4: getStudentCounter() menjaga floor 83 saat value (38) & lastSequence (39) < 83',
+    effBelowFloor === 83,
+    `Hasil getStudentCounter: ${effBelowFloor}`
+  );
+
+  // 5. setStudentCounter tidak boleh menurunkan counter dan menyinkronkan kedua field
+  const dbSetGuard = createIsolatedMockFirestoreDb({
+    system: { student_counter: { value: 95, lastSequence: 88 } },
+  });
+  const setStore = createBoundStoreInstance(dbSetGuard, true);
+
+  let blockedBelowStored = false;
+  try {
+    await FirestoreBackendStore.prototype.setStudentCounter.call(setStore, 90);
+  } catch (err: any) {
+    blockedBelowStored = err?.code === 'COUNTER_REGRESSION_BLOCKED';
+  }
+
+  let blockedBelowFloor = false;
+  try {
+    await FirestoreBackendStore.prototype.setStudentCounter.call(setStore, 80);
+  } catch (err: any) {
+    blockedBelowFloor = err?.code === 'COUNTER_REGRESSION_BLOCKED';
+  }
+
+  const unchangedAfterReject = dbSetGuard._store.get('system/student_counter');
+  const stayedUnchanged = unchangedAfterReject?.value === 95 && unchangedAfterReject?.lastSequence === 88;
+
+  // Pembaruan monoton naik (96) harus menyinkronkan value & lastSequence
+  await FirestoreBackendStore.prototype.setStudentCounter.call(setStore, 96);
+  const syncedDoc = dbSetGuard._store.get('system/student_counter');
+  const syncedCorrectly = syncedDoc?.value === 96 && syncedDoc?.lastSequence === 96;
+
+  record(
+    'R-05.5: setStudentCounter() menolak regresi (< stored & < 83) tanpa mutasi dan menyinkronkan value+lastSequence saat naik',
+    blockedBelowStored && blockedBelowFloor && stayedUnchanged && syncedCorrectly,
+    `blockedBelowStored=${blockedBelowStored}, blockedBelowFloor=${blockedBelowFloor}, unchanged=${stayedUnchanged}, synced=${JSON.stringify({ value: syncedDoc?.value, lastSequence: syncedDoc?.lastSequence })}`
+  );
+
+  // 6. registerStudentAtomic menggunakan high-water mark yang sama (value > lastSequence, lastSequence > value, & floor 83)
+  const samplePayload = {
+    name: 'Atlet Sintetis Mock',
+    birthPlace: 'Karawang',
+    birthDate: '2016-01-01',
+    gender: 'L' as const,
+    parentName: 'Wali Mock',
+    phone: '081200001234',
+    classGroupId: 'U10',
+    jerseyNumber: 10,
+    documents: {},
+    avatar: '',
+  };
+
+  // 6a. value (95) > lastSequence (88) > maxDoc (83) -> BFA-096
+  const dbRegValHigh = createIsolatedMockFirestoreDb({
+    students: { 'BFA-083': { id: 'BFA-083', name: 'Existing' } },
+    system: { student_counter: { value: 95, lastSequence: 88 } },
+  });
+  const regValHigh = await FirestoreBackendStore.prototype.registerStudentAtomic.call(
+    createBoundStoreInstance(dbRegValHigh, true),
+    samplePayload,
+    'public'
+  );
+  const counterAfterValHigh = dbRegValHigh._store.get('system/student_counter');
+
+  // 6b. lastSequence (92) > value (86) > maxDoc (83) -> BFA-093
+  const dbRegLastHigh = createIsolatedMockFirestoreDb({
+    students: { 'BFA-083': { id: 'BFA-083', name: 'Existing' } },
+    system: { student_counter: { value: 86, lastSequence: 92 } },
+  });
+  const regLastHigh = await FirestoreBackendStore.prototype.registerStudentAtomic.call(
+    createBoundStoreInstance(dbRegLastHigh, true),
+    samplePayload,
+    'public'
+  );
+  const counterAfterLastHigh = dbRegLastHigh._store.get('system/student_counter');
+
+  // 6c. Semua di bawah floor 83 -> BFA-084
+  const dbRegBelowFloor = createIsolatedMockFirestoreDb({
+    students: { 'BFA-040': { id: 'BFA-040', name: 'Existing' } },
+    system: { student_counter: { value: 38, lastSequence: 39 } },
+  });
+  const regBelowFloor = await FirestoreBackendStore.prototype.registerStudentAtomic.call(
+    createBoundStoreInstance(dbRegBelowFloor, true),
+    samplePayload,
+    'public'
+  );
+  const counterAfterBelowFloor = dbRegBelowFloor._store.get('system/student_counter');
+
+  record(
+    'R-05.6: registerStudentAtomic() memakai high-water mark konsisten (value>lastSequence, lastSequence>value, floor 83) dan menyinkronkan counter',
+    regValHigh.generatedId === 'BFA-096' &&
+      counterAfterValHigh?.value === 96 &&
+      counterAfterValHigh?.lastSequence === 96 &&
+      regLastHigh.generatedId === 'BFA-093' &&
+      counterAfterLastHigh?.value === 93 &&
+      counterAfterLastHigh?.lastSequence === 93 &&
+      regBelowFloor.generatedId === 'BFA-084' &&
+      counterAfterBelowFloor?.value === 84 &&
+      counterAfterBelowFloor?.lastSequence === 84,
+    `valHigh=${regValHigh.generatedId}, lastHigh=${regLastHigh.generatedId}, belowFloor=${regBelowFloor.generatedId}`
+  );
+}
+
+async function main() {
+  runCounterReconciliationUnitTests();
+  await runR05CounterConsistencyTests();
 
   const failed = results.filter(r => !r.passed).length;
   console.log('\n===========================================================');
@@ -181,4 +445,7 @@ function runCounterReconciliationUnitTests() {
   }
 }
 
-runCounterReconciliationUnitTests();
+main().catch((err) => {
+  console.error('Counter reconciliation test failed:', err);
+  process.exit(1);
+});

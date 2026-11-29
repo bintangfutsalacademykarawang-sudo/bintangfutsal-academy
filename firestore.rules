@@ -2,6 +2,11 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // =========================================================================
+    // BFA HUB — FIRESTORE SECURITY RULES (HARDENED ZERO-TRUST PRODUCTION MODEL)
+    // Mode: LEAST PRIVILEGE · CUSTOM CLAIMS RBAC · TRUSTED BACKEND FINANCIAL WRITES
+    // =========================================================================
+
     // --- Helper Functions ---
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128;
@@ -11,121 +16,218 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid != null;
     }
 
+    // Validasi Integritas Waktu & Sesi (menolak token sintetis tanpa auth_time valid)
+    function tokenTimestampValid() {
+      return isAuthenticated() &&
+             'auth_time' in request.auth.token &&
+             request.auth.token.auth_time is int &&
+             request.auth.token.auth_time > 0;
+    }
+
     function isAdmin() {
-      return isAuthenticated() && (
+      return tokenTimestampValid() && (
         ('role' in request.auth.token && request.auth.token.role == 'admin') ||
-        ('admin' in request.auth.token && request.auth.token.admin == true) ||
-        (
-          (request.auth.uid == 'UbYPHGfX3gTL8H38GTg50nATd042' || request.auth.uid == 'h826b0NzwyRePEG2TvWCekIw7AG2') &&
-          request.time < timestamp.date(2027, 2, 13)
-        )
+        ('admin' in request.auth.token && request.auth.token.admin == true)
       );
     }
 
     function isCoach() {
-      return isAuthenticated() && (
+      return tokenTimestampValid() && (
         ('role' in request.auth.token && request.auth.token.role == 'coach') ||
         ('coach' in request.auth.token && request.auth.token.coach == true)
       );
     }
 
-    function isOwner(studentId) {
-      return isAuthenticated() && (
-        request.auth.uid == studentId ||
-        ('studentId' in request.auth.token && request.auth.token.studentId == studentId)
+    function isParent() {
+      return tokenTimestampValid() && (
+        ('role' in request.auth.token && request.auth.token.role == 'parent') ||
+        ('parent' in request.auth.token && request.auth.token.parent == true)
       );
     }
 
-    // 1. STUDENTS COLLECTION
+    function isOwner(studentId) {
+      return tokenTimestampValid() && (
+        request.auth.uid == studentId ||
+        ('studentId' in request.auth.token && request.auth.token.studentId == studentId) ||
+        ('studentIds' in request.auth.token && request.auth.token.studentIds is list && studentId in request.auth.token.studentIds)
+      );
+    }
+
+    function isValidParentPvrCreate(requestId) {
+      return isValidId(requestId) &&
+        isParent() &&
+        'studentId' in request.resource.data &&
+        isOwner(request.resource.data.studentId) &&
+        request.resource.data.keys().hasAll([
+          'id',
+          'referenceNumber',
+          'studentId',
+          'studentName',
+          'classGroupId',
+          'amount',
+          'paymentMethod',
+          'invoiceIds',
+          'status',
+          'submittedAt'
+        ]) &&
+        request.resource.data.keys().hasOnly([
+          'id',
+          'referenceNumber',
+          'studentId',
+          'studentName',
+          'classGroupId',
+          'parentPhone',
+          'parentName',
+          'amount',
+          'paymentMethod',
+          'invoiceIds',
+          'invoiceDetails',
+          'status',
+          'submittedAt',
+          'notes',
+          'proofUrl',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        request.resource.data.id == requestId &&
+        request.resource.data.status == 'MENUNGGU_VERIFIKASI' &&
+        request.resource.data.amount is number &&
+        request.resource.data.amount > 0 &&
+        request.resource.data.invoiceIds is list &&
+        request.resource.data.invoiceIds.size() > 0 &&
+        request.resource.data.invoiceIds.size() <= 50 &&
+        request.resource.data.referenceNumber is string &&
+        request.resource.data.referenceNumber.size() > 0 &&
+        request.resource.data.referenceNumber.size() <= 100 &&
+        request.resource.data.studentName is string &&
+        request.resource.data.studentName.size() > 0 &&
+        request.resource.data.studentName.size() <= 150 &&
+        request.resource.data.classGroupId is string &&
+        request.resource.data.classGroupId.size() > 0 &&
+        request.resource.data.paymentMethod is string &&
+        request.resource.data.paymentMethod.size() > 0 &&
+        request.resource.data.paymentMethod.size() <= 80 &&
+        request.resource.data.submittedAt is string &&
+        request.resource.data.submittedAt.size() > 0;
+    }
+
+    // 1. STUDENTS COLLECTION & ISOLATED PII/SECURITY SUBCOLLECTIONS
+    // H-01: Coach DILARANG membaca dokumen root /students/{studentId} secara langsung
+    // karena dokumen legacy masih dapat memuat PII; Coach wajib memakai GET /api/coach/students.
     match /students/{studentId} {
       allow read: if isValidId(studentId) && (
-        isAdmin() || 
-        isCoach() || 
-        isOwner(studentId) || 
-        (isAuthenticated() && resource != null && 'userId' in resource.data && resource.data.userId == request.auth.uid)
+        isAdmin() ||
+        isOwner(studentId) ||
+        (tokenTimestampValid() && resource != null && 'userId' in resource.data && resource.data.userId == request.auth.uid)
       );
-      allow create: if isValidId(studentId) && (
-        isAdmin() || 
-        (isAuthenticated() && (
-          isOwner(studentId) || 
-          ('userId' in request.resource.data && request.resource.data.userId == request.auth.uid)
-        ) && request.resource.data.registrationStatus == 'MENUNGGU_VERIFIKASI')
-      );
-      allow update, delete: if isValidId(studentId) && isAdmin();
+      allow create: if false;
+      allow update: if isValidId(studentId) &&
+        isAdmin() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'customPassword',
+          'hasCustomPassword',
+          'phone',
+          'birthPlace',
+          'birthDate',
+          'documents'
+        ]);
+      // NEW-M-05: Penghapusan siswa wajib via Trusted Backend Admin-only agar subkoleksi private ikut dibersihkan terkontrol
+      allow delete: if false;
+
+      // /students/{studentId}/private/pii -> Hanya Admin & Parent Owner (Pelatih diblokir)
+      // /students/{studentId}/private/security -> Backend Admin SDK only (passwordHash tak terbaca oleh client)
+      match /private/{docId} {
+        allow read: if isValidId(docId) && docId == 'pii' && (isAdmin() || isOwner(studentId));
+        allow write: if false;
+      }
     }
 
-    // 2. STUDENT REPORTS COLLECTION
+    // 2. STUDENT REPORTS COLLECTION (NEW-M-04: Coach Read-Only; Write/Delete Admin-Only)
     match /studentReports/{studentId} {
       allow read: if isValidId(studentId) && (
-        isAdmin() || 
-        isCoach() || 
+        isAdmin() ||
+        isCoach() ||
         isOwner(studentId) ||
-        (isAuthenticated() && resource != null && 'userId' in resource.data && resource.data.userId == request.auth.uid)
+        (tokenTimestampValid() && resource != null && 'userId' in resource.data && resource.data.userId == request.auth.uid)
       );
-      allow write: if isValidId(studentId) && (isAdmin() || isCoach());
+      allow write: if isValidId(studentId) && isAdmin();
     }
 
-    // 3. INVOICES COLLECTION
+    // 3. INVOICES COLLECTION (SERVER-AUTHORITATIVE: WRITE VIA TRUSTED BACKEND ONLY)
     match /invoices/{invoiceId} {
       allow read: if isValidId(invoiceId) && (
-        isAdmin() || 
-        (isAuthenticated() && resource != null && 'studentId' in resource.data && isOwner(resource.data.studentId))
+        isAdmin() ||
+        (tokenTimestampValid() && resource != null && 'studentId' in resource.data && isOwner(resource.data.studentId))
       );
-      allow write: if isValidId(invoiceId) && isAdmin();
+      allow write: if false;
     }
 
-    // 4. INVOICE PAYMENTS COLLECTION
+    // 4. INVOICE PAYMENTS COLLECTION (SERVER-AUTHORITATIVE: WRITE VIA TRUSTED BACKEND ONLY)
     match /invoicePayments/{paymentId} {
       allow read: if isValidId(paymentId) && (
-        isAdmin() || 
-        (isAuthenticated() && resource != null && 'studentId' in resource.data && isOwner(resource.data.studentId))
+        isAdmin() ||
+        (tokenTimestampValid() && resource != null && 'studentId' in resource.data && isOwner(resource.data.studentId))
       );
-      allow write: if isValidId(paymentId) && isAdmin();
+      allow write: if false;
     }
 
     // 5. PAYMENT VERIFICATION REQUESTS COLLECTION
+    // Create terbatas untuk Parent pemilik invoice (field wajib + status MENUNGGU_VERIFIKASI);
+    // Update (approve/reject/cancel) & Delete HANYA melalui Trusted Backend Admin SDK.
     match /paymentVerificationRequests/{requestId} {
       allow read: if isValidId(requestId) && (
-        isAdmin() || 
-        (isAuthenticated() && resource != null && 'studentId' in resource.data && isOwner(resource.data.studentId))
+        isAdmin() ||
+        (tokenTimestampValid() && resource != null && 'studentId' in resource.data && isOwner(resource.data.studentId))
       );
-      allow create: if isValidId(requestId) && isAuthenticated() && (
-        isAdmin() || 
-        ('studentId' in request.resource.data && isOwner(request.resource.data.studentId))
-      );
-      allow update, delete: if isValidId(requestId) && isAdmin();
+      allow create: if isValidParentPvrCreate(requestId);
+      allow update, delete: if false;
     }
 
-    // 6. ATTENDANCES COLLECTION
+    // 6. ATTENDANCES COLLECTION (H-02: SERVER-AUTHORITATIVE — ALL WRITES VIA TRUSTED BACKEND ONLY)
+    // Mencegah Coach mem-bypass otorisasi KU/jadwal, tanggal historis, dan penerbitan tagihan latihan atomik.
     match /attendances/{attendanceId} {
       allow read: if isValidId(attendanceId) && (
-        isAdmin() || 
-        isCoach() || 
-        (isAuthenticated() && resource != null && 'studentId' in resource.data && isOwner(resource.data.studentId))
+        isAdmin() ||
+        isCoach() ||
+        (tokenTimestampValid() && resource != null && 'studentId' in resource.data && isOwner(resource.data.studentId))
       );
-      allow write: if isValidId(attendanceId) && (isAdmin() || isCoach());
+      allow create, update, delete: if false;
     }
 
-    // 7. TRAINING SCHEDULES COLLECTION (Public Read, Admin/Coach Write)
+    // 7. TRAINING SCHEDULES COLLECTION (NEW-H-01: Authenticated Read Only; ALL Writes via Trusted Backend Admin-Only)
+    // Mencegah Coach memalsukan jadwal untuk membypass cakupan otorisasi presensi (H-02).
     match /trainingSchedules/{scheduleId} {
-      allow read: if isValidId(scheduleId);
-      allow write: if isValidId(scheduleId) && (isAdmin() || isCoach());
+      allow read: if isValidId(scheduleId) && (isAdmin() || isCoach() || isParent());
+      allow write: if false;
     }
 
-    // 8. COACHES COLLECTION (Public Read, Admin Write)
+    // 8. COACHES COLLECTION (H-01: Admin Direct Read Only; Coach reads safe projection via /api/coach/coaches; Writes Backend-Only)
     match /coaches/{coachId} {
-      allow read: if isValidId(coachId);
-      allow write: if isValidId(coachId) && isAdmin();
+      allow read: if isValidId(coachId) && isAdmin();
+      allow write: if false;
+
+      // PII sensitif pelatih (no. HP, nomor lisensi) hanya Admin & Backend
+      match /private/{docId} {
+        allow read: if isValidId(docId) && isAdmin();
+        allow write: if false;
+      }
     }
 
-    // 9. CASH MUTATIONS COLLECTION (Admin Only)
+    // 9. CASH MUTATIONS COLLECTION (SERVER-AUTHORITATIVE: ADMIN READ-ONLY; WRITE VIA TRUSTED BACKEND ONLY)
     match /cashMutations/{mutationId} {
-      allow read, write: if isValidId(mutationId) && isAdmin();
+      allow read: if isValidId(mutationId) && isAdmin();
+      allow write: if false;
     }
 
-    // 10. SYSTEM COLLECTION (Admin Only)
+    // 10. SYSTEM COLLECTION (Admin Read-Only; All Client Writes Blocked)
     match /system/{docId} {
-      allow read, write: if isValidId(docId) && isAdmin();
+      allow read: if isValidId(docId) && isAdmin();
+      allow write: if false;
+    }
+
+    // 11. PARENT PHONE HASH INDEX (NEW-M-06: Backend Admin SDK Only — Zero Client Access)
+    match /parentPhoneIndex/{phoneHash} {
+      allow read, write: if false;
     }
 
     // DEFAULT DENY FOR ANY UNMATCHED COLLECTION

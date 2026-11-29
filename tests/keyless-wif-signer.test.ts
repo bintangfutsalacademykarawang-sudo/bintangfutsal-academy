@@ -47,9 +47,10 @@ async function runKeylessWifTestSuite() {
   const noToken = await getRuntimeVercelOidcToken();
   assert(noToken === null, '1.1 getRuntimeVercelOidcToken mengembalikan null bila tidak ada token');
 
-  // 1.2 Menerima token dari header runtime Vercel x-vercel-oidc-token
+  // 1.2 Menerima token dari header runtime Vercel terpercaya (atau opt-in test eksplisit)
   const headerToken = await getRuntimeVercelOidcToken({
     reqHeaders: { 'x-vercel-oidc-token': 'sample.vercel.oidc.token' },
+    allowHeaderOutsideVercel: true,
   });
   assert(headerToken === 'sample.vercel.oidc.token', '1.2 Menerima token resmi dari header runtime x-vercel-oidc-token');
 
@@ -325,7 +326,7 @@ async function runKeylessWifTestSuite() {
   console.log('\n--- 8. Integrasi Langsung ke TrustedBackendService dengan WIF ---');
 
   const backendStore = new InMemoryBackendStore();
-  const backendService = new TrustedBackendService(backendStore, 'staging');
+  const backendService = new TrustedBackendService(backendStore, 'staging', { allowRegistrationForTest: true });
 
   const student = await backendService.registerStudentAndIncrementCounter({
     name: 'Afan Arka Maulana',

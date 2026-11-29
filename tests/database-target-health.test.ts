@@ -1,15 +1,15 @@
 /**
  * BFA HUB — DATABASE TARGET & HEALTH ENDPOINT VERIFICATION TEST
- * Mode: UNIT / INTEGRATION TEST FOR FIRESTORE DATABASE ID & HEALTH ROUTE
+ * Mode: UNIT / INTEGRATION TEST FOR LEGACY DATABASE ID & HEALTH ROUTE
  */
 
-import assert from 'assert';
 import { 
-  PRODUCTION_PROJECT_ID, 
-  STAGING_PROJECT_ID, 
-  PRODUCTION_DATABASE_ID, 
-  STAGING_DATABASE_ID,
-  assertStagingIsolationGuard 
+  LEGACY_PROJECT_ID, 
+  LOCKED_PRODUCTION_PROJECT_ID, 
+  LEGACY_DATABASE_ID, 
+  EMULATOR_PROJECT_ID,
+  EMULATOR_DATABASE_ID,
+  assertProductionLockGuard,
 } from '../src/server/firestoreBackendStore';
 import { createBackendRouter } from '../src/server/backendRouter';
 import { InMemoryBackendStore } from '../src/server/trustedBackendService';
@@ -32,46 +32,51 @@ async function runDatabaseTargetHealthTests() {
   console.log('BFA HUB — SUITE AUDIT DATABASE TARGET & HEALTH ENDPOINT');
   console.log('======================================================================');
 
-  // 1. Verifikasi Konstanta Database ID
-  testAssert(PRODUCTION_PROJECT_ID === 'future-wonder-jwh4c', '1.1 PRODUCTION_PROJECT_ID bernilai future-wonder-jwh4c');
+  // 1. Verifikasi Konstanta Database ID & Project Target
+  testAssert(LEGACY_PROJECT_ID === 'future-wonder-jwh4c', '1.1 LEGACY_PROJECT_ID bernilai future-wonder-jwh4c');
   testAssert(
-    PRODUCTION_DATABASE_ID === 'ai-studio-bfahubbintangfut-e02f4d35-ecd3-486e-9ee5-9fa8b9a78283',
-    '1.2 PRODUCTION_DATABASE_ID bernilai ai-studio-bfahubbintangfut-e02f4d35-ecd3-486e-9ee5-9fa8b9a78283'
+    LEGACY_DATABASE_ID === 'ai-studio-bfahubbintangfut-e02f4d35-ecd3-486e-9ee5-9fa8b9a78283',
+    '1.2 LEGACY_DATABASE_ID cocok persis dengan ai-studio-bfahubbintangfut-e02f4d35-ecd3-486e-9ee5-9fa8b9a78283'
   );
-  testAssert(STAGING_PROJECT_ID === 'bfa-hub-staging', '1.3 STAGING_PROJECT_ID bernilai bfa-hub-staging');
-  testAssert(STAGING_DATABASE_ID === '(default)', '1.4 STAGING_DATABASE_ID bernilai (default)');
+  testAssert(LOCKED_PRODUCTION_PROJECT_ID === 'bfa-hub-production-2026', '1.3 LOCKED_PRODUCTION_PROJECT_ID bernilai bfa-hub-production-2026');
+  testAssert(EMULATOR_PROJECT_ID === 'demo-bfa-hub' && EMULATOR_DATABASE_ID === '(default)', '1.4 Konfigurasi emulator demo-bfa-hub @ (default) dipertahankan');
 
-  // 2. Isolasi Guard Test
-  const originalEnv = process.env.NODE_ENV;
-  process.env.NODE_ENV = 'development';
-  process.env.GCLOUD_PROJECT = 'future-wonder-jwh4c';
+  // 2. Production Lock Guard Test
+  process.env.GCLOUD_PROJECT = 'bfa-hub-production-2026';
 
   let guardBlocked = false;
   try {
-    assertStagingIsolationGuard('bfa-hub-staging');
+    assertProductionLockGuard('future-wonder-jwh4c');
   } catch (err: any) {
-    if (err.message.includes('Proyek produksi "future-wonder-jwh4c" terdeteksi pada mode staging')) {
+    if (err.message.includes('PRODUCTION LOCK') && err.message.includes('bfa-hub-production-2026')) {
       guardBlocked = true;
     }
   }
-  testAssert(guardBlocked, '2.1 Staging isolation guard memblokir project produksi pada mode dev/staging');
+  testAssert(guardBlocked, '2.1 Production Lock guard memblokir project bfa-hub-production-2026 secara mutlak');
 
-  process.env.NODE_ENV = originalEnv;
+  let directProdBlocked = false;
+  try {
+    assertProductionLockGuard('bfa-hub-production-2026');
+  } catch {
+    directProdBlocked = true;
+  }
+  testAssert(directProdBlocked, '2.2 Parameter target bfa-hub-production-2026 ditolak langsung');
+
   delete process.env.GCLOUD_PROJECT;
 
-  // 3. Health Endpoint Reporting Actual Target
+  // 3. Health Endpoint Reporting Actual Legacy Target
   class CustomMockStore extends InMemoryBackendStore {
     public override readonly projectId = 'future-wonder-jwh4c';
     public override readonly databaseId = 'ai-studio-bfahubbintangfut-e02f4d35-ecd3-486e-9ee5-9fa8b9a78283';
   }
 
   const mockStore = new CustomMockStore();
-  const router = createBackendRouter({ store: mockStore, env: 'production' });
+  const router = createBackendRouter({ store: mockStore, env: 'legacy' });
 
   let capturedStatus: number = 0;
   let capturedJson: any = null;
 
-  const req: any = { method: 'GET', url: '/health' };
+  const req: any = { method: 'GET', url: '/health', headers: {} };
   const res: any = {
     status: (code: number) => {
       capturedStatus = code;
@@ -90,10 +95,10 @@ async function runDatabaseTargetHealthTests() {
 
   testAssert(capturedStatus === 200, '3.1 Status HTTP /api/health bernilai 200 saat Firestore terhubung');
   testAssert(capturedJson?.status === 'READY', '3.2 Health status bernilai READY');
-  testAssert(capturedJson?.projectId === 'future-wonder-jwh4c', '3.3 Health endpoint mengembalikan projectId Production');
+  testAssert(capturedJson?.projectId === 'future-wonder-jwh4c', '3.3 Health endpoint mengembalikan projectId future-wonder-jwh4c');
   testAssert(
     capturedJson?.databaseId === 'ai-studio-bfahubbintangfut-e02f4d35-ecd3-486e-9ee5-9fa8b9a78283',
-    '3.4 Health endpoint mengembalikan databaseId Production spesifik'
+    '3.4 Health endpoint mengembalikan databaseId ai-studio-bfahubbintangfut-e02f4d35-ecd3-486e-9ee5-9fa8b9a78283'
   );
   testAssert(capturedJson?.firestoreAccessible === true, '3.5 firestoreAccessible bernilai true');
 
@@ -105,12 +110,12 @@ async function runDatabaseTargetHealthTests() {
   }
 
   const failingStore = new FailingStore();
-  const failingRouter = createBackendRouter({ store: failingStore, env: 'production' });
+  const failingRouter = createBackendRouter({ store: failingStore, env: 'legacy' });
 
   let failingStatus: number = 0;
   let failingJson: any = null;
 
-  const reqFail: any = { method: 'GET', url: '/health' };
+  const reqFail: any = { method: 'GET', url: '/health', headers: {} };
   const resFail: any = {
     status: (code: number) => {
       failingStatus = code;

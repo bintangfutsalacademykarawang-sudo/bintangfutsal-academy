@@ -276,26 +276,26 @@ async function runParentLoginSuite() {
     }
 
     const authPing = await checkHttpEndpoint(LOOPBACK_HOST, EXPECTED_AUTH_PORT, '/');
-    log(
-      '1.3 Auth Emulator Port 9099 Reachable',
-      authPing.ok,
-      authPing.ok ? `Auth Emulator merespons pada port ${EXPECTED_AUTH_PORT}` : `Gagal menghubungi port ${EXPECTED_AUTH_PORT}`
-    );
     if (!authPing.ok) {
-      throw new Error(`FATAL: Auth Emulator port ${EXPECTED_AUTH_PORT} tidak merespons. STOP.`);
+      console.error(
+        `[BLOCKED] Auth Emulator tidak aktif pada ${LOOPBACK_HOST}:${EXPECTED_AUTH_PORT}. ` +
+          'Suite tests/parent-login-emulator.test.ts membutuhkan Firebase Auth & Firestore Emulator lokal.'
+      );
+      process.exit(2);
     }
+    log('1.3 Auth Emulator Port 9099 Reachable', true, `Auth Emulator merespons pada port ${EXPECTED_AUTH_PORT}`);
 
     // 1.3 Validasi Firestore Emulator Port 8085
     const firestorePing = await checkHttpEndpoint(LOOPBACK_HOST, EXPECTED_FIRESTORE_PORT, '/');
     const isFirestoreOk = firestorePing.ok && (firestorePing.data?.trim() === 'Ok' || firestorePing.status === 200);
-    log(
-      '1.4 Firestore Emulator Port 8085 Reachable',
-      isFirestoreOk,
-      isFirestoreOk ? `Firestore Emulator merespons "Ok" pada port ${EXPECTED_FIRESTORE_PORT}` : `Gagal merespons pada port ${EXPECTED_FIRESTORE_PORT}`
-    );
     if (!isFirestoreOk) {
-      throw new Error(`FATAL: Firestore Emulator port ${EXPECTED_FIRESTORE_PORT} tidak sesuai konfigurasi firebase.json. STOP.`);
+      console.error(
+        `[BLOCKED] Firestore Emulator tidak aktif pada ${LOOPBACK_HOST}:${EXPECTED_FIRESTORE_PORT}. ` +
+          'Suite tests/parent-login-emulator.test.ts membutuhkan Firebase Auth & Firestore Emulator lokal.'
+      );
+      process.exit(2);
     }
+    log('1.4 Firestore Emulator Port 8085 Reachable', true, `Firestore Emulator merespons "Ok" pada port ${EXPECTED_FIRESTORE_PORT}`);
 
     // 1.4 Bersihkan sesi dan akun emulator sebelum mulai
     await purgeAllEmulatorAccounts();
@@ -583,11 +583,11 @@ async function runParentLoginSuite() {
         studentId: 'BFA-SYN-SHORT',
       });
     } catch (err: any) {
-      if (err.message?.includes('WEAK_PASSWORD') || err.message?.includes('6') || err.code === 'auth/weak-password') {
+      if (err?.message?.includes('WEAK_PASSWORD') || err?.code === 'auth/weak-password') {
         firebaseRejectedShort = true;
       } else {
-        // Galat lain dari emulator
-        firebaseRejectedShort = true;
+        // Galat lain (misal koneksi emulator terputus) TIDAK boleh dianggap PASS
+        firebaseRejectedShort = false;
       }
     }
 

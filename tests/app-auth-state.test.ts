@@ -37,6 +37,21 @@ interface TestResult {
   details: string;
 }
 
+const AUTH_EMULATOR_HOST = '127.0.0.1';
+const AUTH_EMULATOR_PORT = 9099;
+
+async function checkAuthEmulatorReachable(host: string, port: number): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    const res = await fetch(`http://${host}:${port}/`, { signal: controller.signal });
+    clearTimeout(timer);
+    return res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
 async function runAuthStateSuite() {
   const results: TestResult[] = [];
   const log = (step: string, passed: boolean, details: string) => {
@@ -46,10 +61,21 @@ async function runAuthStateSuite() {
 
   console.log('======================================================================');
   console.log('BFA HUB — TAHAP 5B-6B: TEST SUITE INTEGRASI AUTH STATE KE APP');
-  console.log(`Target: ${ADAPTER_EMULATOR_PROJECT_ID} @ 127.0.0.1:9099`);
+  console.log(`Target: ${ADAPTER_EMULATOR_PROJECT_ID} @ ${AUTH_EMULATOR_HOST}:${AUTH_EMULATOR_PORT}`);
   console.log('Mode: STRICT LOCAL-ONLY · NO CLOUD · ZERO PRODUCTION DATA');
   console.log('======================================================================\n');
 
+  // L-01 Preflight: fail-closed BLOCKED (exit 2) jika Firebase Auth Emulator tidak aktif
+  const emulatorReachable = await checkAuthEmulatorReachable(AUTH_EMULATOR_HOST, AUTH_EMULATOR_PORT);
+  if (!emulatorReachable) {
+    console.error(
+      `[BLOCKED] Firebase Auth Emulator tidak aktif pada ${AUTH_EMULATOR_HOST}:${AUTH_EMULATOR_PORT}. ` +
+        'Suite ini wajib dieksekusi dengan Auth Emulator lokal (memerlukan runtime Java) dan dilarang menghasilkan exit code 0 tanpa eksekusi.'
+    );
+    process.exit(2);
+  }
+
+  let fatalError: unknown = null;
   try {
     // -------------------------------------------------------------
     // 1. PREFLIGHT ISOLATION & HOST GUARDS
@@ -263,29 +289,36 @@ async function runAuthStateSuite() {
     await signOutBfaAdapter();
     log('6.2 Parent Sign Out Success', getBfaAdapterCurrentUser() === null, 'Sesi parent dibersihkan');
 
+  } catch (err: any) {
+    fatalError = err;
+    log('FATAL_RUNTIME', false, err?.message || String(err));
   } finally {
     // -------------------------------------------------------------
-    // 7. CLEANUP BERLAPIS AKUN SINTETIS
+    // 7. CLEANUP BERLAPIS AKUN SINTETIS (safe try/catch agar tidak menutupi error utama)
     // -------------------------------------------------------------
     console.log('\n[7. Pembersihan Berlapis Akun Sintetis]');
     try {
       await purgeAllEmulatorAccounts();
     } catch (e: any) {
-      console.warn('[Cleanup Warning] purgeAllEmulatorAccounts gagal:', e.message);
+      console.warn('[Cleanup Warning] purgeAllEmulatorAccounts gagal:', e?.message || e);
     }
 
-    const remaining = await listEmulatorAccounts();
-    const isClean = remaining.length === 0;
-    log('7.1 Cleanup Berlapis Status', isClean, `Akun tersisa di emulator: ${remaining.length}`);
-    if (!isClean) {
-      console.warn('[Cleanup Warning] Terdapat akun tertinggal:', remaining.map((u: any) => u.localId));
+    try {
+      const remaining = await listEmulatorAccounts();
+      const isClean = remaining.length === 0;
+      log('7.1 Cleanup Berlapis Status', isClean, `Akun tersisa di emulator: ${remaining.length}`);
+      if (!isClean) {
+        console.warn('[Cleanup Warning] Terdapat akun tertinggal:', remaining.map((u: any) => u.localId));
+      }
+    } catch (e: any) {
+      log('7.1 Cleanup Berlapis Status', false, `Gagal memverifikasi cleanup emulator: ${e?.message || e}`);
     }
   }
 
   // Ringkasan hasil
   console.log('\n======================================================================');
-  const allPassed = results.every((r) => r.passed);
   const totalPassed = results.filter((r) => r.passed).length;
+  const allPassed = !fatalError && results.length > 0 && results.every((r) => r.passed);
   console.log(`TOTAL PENGUJIAN: ${results.length} | PASS: ${totalPassed} | FAIL: ${results.length - totalPassed}`);
   console.log(`STATUS AKHIR: ${allPassed ? 'SEMUA TES LOLOS (PASS)' : 'TERDAPAT KEGAGALAN (FAIL)'}`);
   console.log('======================================================================\n');

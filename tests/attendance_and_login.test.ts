@@ -29,7 +29,7 @@ function runTests() {
     birthDate: '2015-05-21',
     gender: 'L',
     parentName: 'Bpk. Bambang Supardi',
-    phone: '089634753330',
+    phone: '081200000001',
     classGroupId: 'U11',
     status: 'Aktif',
     joinedDate: '2024-01-10',
@@ -47,7 +47,7 @@ function runTests() {
     birthDate: '2016-08-22',
     gender: 'L',
     parentName: 'Bpk. Gunawan',
-    phone: '081398765432',
+    phone: '081200000002',
     classGroupId: 'U10',
     status: 'Aktif',
     joinedDate: '2024-02-12',
@@ -87,11 +87,11 @@ function runTests() {
   const res123456Unset = validateStudentPassword(studentWithoutCustomPass, '123456');
   assert(res123456Unset.isValid === false, 'Kasus 2.3: Password universal "123456" ditolak pada akun tanpa custom password');
 
-  // Kasus 3: Password khusus yang benar tetap dapat digunakan
+  // Kasus 3: Password khusus yang benar tetap dapat digunakan (case-sensitive sesuai H-05)
   const resCorrectPass = validateStudentPassword(studentWithCustomPass, 'rahasiaAndra2026');
   assert(resCorrectPass.isValid === true && resCorrectPass.reason === 'MATCH', 'Kasus 3.1: Password khusus yang benar diterima');
-  const resCorrectPassCase = validateStudentPassword(studentWithCustomPass, 'RAHASIAANDRA2026');
-  assert(resCorrectPassCase.isValid === true, 'Kasus 3.2: Password khusus bersifat case-insensitive yang aman');
+  const resWrongCase = validateStudentPassword(studentWithCustomPass, 'RAHASIAANDRA2026');
+  assert(resWrongCase.isValid === false && resWrongCase.reason === 'INCORRECT_PASSWORD', 'Kasus 3.2: Password dengan huruf besar/kecil berbeda DITOLAK secara ketat (case-sensitive)');
 
   // Kasus 4: Password khusus yang salah ditolak
   const resWrongPass = validateStudentPassword(studentWithCustomPass, 'salahPassword');
@@ -133,16 +133,16 @@ function runTests() {
 
   // Kasus 8: Jalur bantuan admin tetap dapat digunakan
   function generateAdminWhatsAppHelpUrl(st?: Student): string {
-    const base = 'https://wa.me/6281399201983?text=';
+    const base = 'https://wa.me/6280000000000?text=';
     const text = st
       ? `Halo Admin BFA, saya orang tua/wali dari ananda ${st.name} (${st.id}). Mohon bantuan verifikasi dan pengaturan kata sandi akun BFA Hub kami.`
       : 'Halo Admin BFA, saya membutuhkan bantuan pengaturan kata sandi portal BFA Hub.';
     return base + encodeURIComponent(text);
   }
   const helpUrlWithStudent = generateAdminWhatsAppHelpUrl(studentWithCustomPass);
-  assert(helpUrlWithStudent.startsWith('https://wa.me/6281399201983?text=') && helpUrlWithStudent.includes('BFA-001'), 'Kasus 8.1: Jalur WhatsApp Admin resmi memuat identitas siswa yang terverifikasi');
+  assert(helpUrlWithStudent.startsWith('https://wa.me/6280000000000?text=') && helpUrlWithStudent.includes('BFA-001'), 'Kasus 8.1: Jalur WhatsApp Admin resmi memuat identitas siswa yang terverifikasi');
   const generalHelpUrl = generateAdminWhatsAppHelpUrl();
-  assert(generalHelpUrl.startsWith('https://wa.me/6281399201983'), 'Kasus 8.2: Jalur WhatsApp bantuan umum tersedia');
+  assert(generalHelpUrl.startsWith('https://wa.me/6280000000000'), 'Kasus 8.2: Jalur WhatsApp bantuan umum tersedia');
 
   console.log('\n--- 4. [PRODUKSI LANGSUNG] Format WhatsApp & Pemilihan Anak Bersaudara ---');
   // Kasus 9: Login menggunakan nomor WhatsApp dalam format berbeda tetap bekerja
@@ -276,8 +276,7 @@ function runTests() {
       const emailLower = (user.emailOrPhone || '').toLowerCase();
       const nameLower = (user.name || '').toLowerCase();
       return (
-        (nameLower.includes('admin') && emailLower.includes('admin')) ||
-        (nameLower.includes('edysun') && emailLower.includes('edysun'))
+        nameLower.includes('admin') && emailLower.includes('admin')
       );
     }
     return true;

@@ -30,7 +30,7 @@ async function runHardeningTestSuite() {
   }
 
   const store = new InMemoryBackendStore();
-  const service = new TrustedBackendService(store, 'staging');
+  const service = new TrustedBackendService(store, 'staging', { allowRegistrationForTest: true });
 
   // Register two siblings under phone 081299990001
   const child1 = await service.registerStudentAndIncrementCounter({
@@ -104,8 +104,8 @@ async function runHardeningTestSuite() {
     studentId: unrelatedChild.student.id, // ID anak keluarga lain
   });
   assert(
-    resSteal.success === false && resSteal.status === 'NOT_FOUND',
-    '2.1 Parent ditolak keras saat mencoba mengakses studentId milik keluarga lain'
+    resSteal.success === false && resSteal.status === 'INVALID_CREDENTIALS',
+    '2.1 Parent ditolak keras saat mencoba mengakses studentId milik keluarga lain (uniform INVALID_CREDENTIALS)'
   );
 
   // ------------------------------------------------------------------

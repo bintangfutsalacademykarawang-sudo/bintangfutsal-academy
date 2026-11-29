@@ -81,7 +81,7 @@ async function runPaymentConfirmationTestSuite() {
   console.log('\n--- 2. Pengujian Validasi Hubungan Keluarga & Penerbitan Token ---');
 
   const store = new InMemoryBackendStore();
-  const service = new TrustedBackendService(store, 'staging');
+  const service = new TrustedBackendService(store, 'staging', { allowRegistrationForTest: true });
 
   // Register Afan arka maulana (U9) and sibling
   const afan = await service.registerStudentAndIncrementCounter({

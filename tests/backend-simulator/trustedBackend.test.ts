@@ -11,19 +11,17 @@ import {
   EMULATOR_FIRESTORE_HOST,
   EMULATOR_FIRESTORE_PORT,
   AdminContext,
+  assertForbiddenCloudTargetEnvAbsent,
   assertTrustedBackendIsolationGuard,
+  assertEmulatorSuiteReachable,
+  isEmulatorBlockedError,
+  isTrustedAdminSdkLoaded,
   getTrustedAdminInstance,
   approveStudentAndProvisionAuth,
   repairPartialApproval,
   resetStudentPasswordByAdmin,
   cleanupSyntheticBackendData,
 } from './trustedBackend';
-
-// Set environment variables secara ketat untuk proses pengujian
-process.env.GCLOUD_PROJECT = EMULATOR_PROJECT_ID;
-process.env.FIREBASE_PROJECT = EMULATOR_PROJECT_ID;
-process.env.FIREBASE_AUTH_EMULATOR_HOST = `${EMULATOR_AUTH_HOST}:${EMULATOR_AUTH_PORT}`;
-process.env.FIRESTORE_EMULATOR_HOST = `${EMULATOR_FIRESTORE_HOST}:${EMULATOR_FIRESTORE_PORT}`;
 
 // Tracking untuk pembersihan sintetis
 const tracker = {
@@ -58,6 +56,15 @@ async function runTest(name: string, fn: () => Promise<void>): Promise<void> {
 }
 
 async function main() {
+  // 1. Tolak target cloud / kredensial SEBELUM menyentuh default env maupun memuat Admin SDK
+  assertForbiddenCloudTargetEnvAbsent();
+
+  // 2. Tetapkan default emulator lokal hanya bila belum disetel (tidak menutupi env ilegal)
+  process.env.GCLOUD_PROJECT ||= EMULATOR_PROJECT_ID;
+  process.env.FIREBASE_PROJECT ||= EMULATOR_PROJECT_ID;
+  process.env.FIREBASE_AUTH_EMULATOR_HOST ||= `${EMULATOR_AUTH_HOST}:${EMULATOR_AUTH_PORT}`;
+  process.env.FIRESTORE_EMULATOR_HOST ||= `${EMULATOR_FIRESTORE_HOST}:${EMULATOR_FIRESTORE_PORT}`;
+
   console.log('======================================================================');
   console.log('BFA HUB — SUITE UJI BACKEND TEPERCAYA & ONBOARDING (TAHAP 5B-7B)');
   console.log(`Target: ${EMULATOR_PROJECT_ID}`);
@@ -65,8 +72,14 @@ async function main() {
   console.log('Mode: STRICT LOCAL-ONLY · SYNTHETIC ONLY · ZERO PRODUCTION ACCESS');
   console.log('======================================================================\n');
 
-  // Preflight isolation check
+  // 3. Strict loopback isolation guard + 4. Auth & Firestore identity preflight (<=1500ms) SEBELUM Admin SDK dimuat
   assertTrustedBackendIsolationGuard();
+  await assertEmulatorSuiteReachable({ requireAuth: true, requireFirestore: true, timeoutMs: 1500 });
+  assert(
+    isTrustedAdminSdkLoaded() === false,
+    'Preflight invariant: Firebase Admin SDK belum boleh dimuat sebelum seluruh preflight lulus'
+  );
+
   const { db, auth } = getTrustedAdminInstance();
 
   const adminCtx: AdminContext = {
@@ -293,14 +306,28 @@ async function main() {
     tracker.registrationIds.push(regIdSim);
     tracker.studentIds.push(studentIdSim);
 
-    const [resA, resB] = await Promise.all([
+    const settled = await Promise.allSettled([
       approveStudentAndProvisionAuth(adminCtx, { studentId: studentIdSim, registrationId: regIdSim }),
       approveStudentAndProvisionAuth(adminCtx, { studentId: studentIdSim, registrationId: regIdSim }),
     ]);
 
+    for (const item of settled) {
+      if (item.status === 'fulfilled' && item.value.authUid) {
+        tracker.authUids.push(item.value.authUid);
+      }
+    }
+
+    const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    assert(
+      rejected.length === 0,
+      `Tidak boleh ada kegagalan parsial pada permintaan paralel: ${rejected.map(r => String(r.reason)).join('; ')}`
+    );
+
+    const [resA, resB] = (settled as PromiseFulfilledResult<Awaited<ReturnType<typeof approveStudentAndProvisionAuth>>>[]).map(
+      r => r.value
+    );
     assert(resA.success && resB.success, 'Kedua permintaan harus berakhir sukses');
     assert(resA.authUid === resB.authUid, 'Kedua panggilan harus merujuk ke authUid yang sama persis');
-    tracker.authUids.push(resA.authUid!);
   });
 
   // -------------------------------------------------------------------------
@@ -502,6 +529,10 @@ async function main() {
     console.log(`[CLEANUP AUDIT] Auth users dihapus: ${cleanupReport.deletedAuthUsers}`);
     console.log(`[CLEANUP AUDIT] Sisa akun di Auth Emulator: ${cleanupReport.remainingAuthUsersCount}`);
 
+    assert(
+      cleanupReport.cleanupErrors.length === 0,
+      `Cleanup gagal tanpa toleransi silent error: ${cleanupReport.cleanupErrors.join('; ')}`
+    );
     assert(cleanupReport.remainingAuthUsersCount === 0, `Sisa akun di Auth Emulator HARUS 0, ditemukan ${cleanupReport.remainingAuthUsersCount}`);
   });
 
@@ -521,6 +552,10 @@ async function main() {
 }
 
 main().catch(err => {
+  if (isEmulatorBlockedError(err)) {
+    console.error(`[BLOCKED] ${err.message}`);
+    process.exit(2);
+  }
   console.error('Fatal unhandled error in test suite:', err);
   process.exit(1);
 });

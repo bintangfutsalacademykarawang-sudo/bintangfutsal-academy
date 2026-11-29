@@ -5,12 +5,12 @@
  * Skenario Pengujian:
  * 1. Admin 1 Login & Refresh:
  *    - Custom claims: { admin: true }
- *    - Email: admin@bfahub.internal atau admin@bfa.my.id
+ *    - Email: admin@bfahub.internal atau admin@example.test
  *    - Hasil: Sesi dipulihkan sebagai role 'admin', route tetap di 'dashboard' / admin module, TIDAK terlempar ke parent-dashboard.
  * 2. Admin 2 Login & Refresh:
  *    - Custom claims: { role: 'admin' } atau { admin: true, role: 'admin' }
- *    - Email: edysun@bfahub.internal
- *    - Hasil: Sesi dipulihkan sebagai role 'admin', nama Coach Edysun, route tetap di 'dashboard'.
+ *    - Email: admin2@bfahub.internal
+ *    - Hasil: Sesi dipulihkan sebagai role 'admin', displayName terjaga, route tetap di 'dashboard'.
  * 3. Akun Firebase Auth Non-Admin:
  *    - Custom claims: {} / { role: 'viewer' }
  *    - Hasil: Ditolak fail-closed (unauthenticated), TIDAK DIJADIKAN PARENT secara diam-diam.
@@ -25,7 +25,8 @@
  *    - Memastikan seluruh kunci sesi (bfa_auth_user, bfa_parent_session, bfa_active_role, bfa_current_route) dihapus.
  */
 
-import { isBfaAdminUser, resolveAdminDisplayName } from '../src/firebase/authAdapter';
+import { isBfaAdminUser, isBfaCoachUser, resolveAdminDisplayName, resolveCoachDisplayName } from '../src/firebase/authAdapter';
+import { clearAllBfaClientCaches } from '../src/utils/sessionCache';
 import { AuthUser, Role, RouteId } from '../src/types';
 
 interface MockFirebaseUser {
@@ -55,7 +56,7 @@ function runSessionRecoveryTests() {
   // ------------------------------------------------------------------
   // 1. Verifikasi Admin 1 Claims & Email
   // ------------------------------------------------------------------
-  console.log('--- 1. Verifikasi Penentuan Role Admin 1 (admin@bfahub.internal / admin@bfa.my.id) ---');
+  console.log('--- 1. Verifikasi Penentuan Role Admin 1 (admin@bfahub.internal / admin@example.test) ---');
 
   const admin1User: MockFirebaseUser = {
     uid: 'admin-1-uid',
@@ -77,15 +78,15 @@ function runSessionRecoveryTests() {
     'Admin 1 dengan custom claims { admin: "true" } (string) DITOLAK sebagai Admin (harus boolean true)'
   );
 
-  // Kasus: Email admin@bfa.my.id dengan claims { admin: true }
+  // Kasus: Email admin@example.test dengan claims { admin: true }
   const admin1ProdUser: MockFirebaseUser = {
     uid: 'admin-1-prod-uid',
-    email: 'admin@bfa.my.id',
+    email: 'admin@example.test',
     displayName: 'Admin BFA Karawang',
   };
   assert(
     isBfaAdminUser(claimsAdminTrueOnly, admin1ProdUser as any),
-    'Admin 1 Production (admin@bfa.my.id) berhasil dikenali sebagai Admin yang sah'
+    'Admin 1 Production (admin@example.test) berhasil dikenali sebagai Admin yang sah'
   );
   assert(
     resolveAdminDisplayName(admin1ProdUser as any) === 'Admin BFA Karawang',
@@ -93,13 +94,13 @@ function runSessionRecoveryTests() {
   );
 
   // ------------------------------------------------------------------
-  // 2. Verifikasi Admin 2 Claims & Email (Coach Edysun)
+  // 2. Verifikasi Admin 2 Claims & Email (Synthetic Admin 2)
   // ------------------------------------------------------------------
-  console.log('\n--- 2. Verifikasi Penentuan Role Admin 2 (edysun@bfahub.internal) ---');
+  console.log('\n--- 2. Verifikasi Penentuan Role Admin 2 (admin2@bfahub.internal) ---');
 
   const admin2User: MockFirebaseUser = {
     uid: 'admin-2-uid',
-    email: 'edysun@bfahub.internal',
+    email: 'admin2@bfahub.internal',
     displayName: null,
   };
 
@@ -118,8 +119,8 @@ function runSessionRecoveryTests() {
   );
 
   assert(
-    resolveAdminDisplayName(admin2User as any) === 'Coach Edysun',
-    'Display name Admin 2 otomatis dialokasikan sebagai "Coach Edysun"'
+    resolveAdminDisplayName(admin2User as any) === 'Admin BFA',
+    'Display name Admin 2 tanpa displayName fallback ke "Admin BFA" generik (tanpa nama operasional hardcoded)'
   );
 
   // ------------------------------------------------------------------
@@ -138,53 +139,33 @@ function runSessionRecoveryTests() {
   );
 
   // ------------------------------------------------------------------
-  // 3.1. Pengujian Temporary Admin Allowlist UIDs (Admin 1 & Admin 2 tanpa claims)
+  // 3.1. Pengujian Fail-Closed: Tidak Ada Client-Side UID Allowlist Bypass
   // ------------------------------------------------------------------
-  console.log('\n--- 3.1 Pengujian Temporary Admin Allowlist UIDs ---');
+  console.log('\n--- 3.1 Pengujian Fail-Closed Tanpa Client-Side UID Allowlist Bypass ---');
 
-  const tempAdmin1User: MockFirebaseUser = {
-    uid: 'UbYPHGfX3gTL8H38GTg50nATd042',
-    email: 'admin1.temp@bfa.my.id',
+  const syntheticUidUser1: MockFirebaseUser = {
+    uid: 'synthetic-admin-uid-001',
+    email: 'admin1.temp@example.test',
     displayName: 'Admin 1 Temp',
   };
-  const tempAdmin2User: MockFirebaseUser = {
-    uid: 'h826b0NzwyRePEG2TvWCekIw7AG2',
-    email: 'admin2.temp@bfa.my.id',
+  const syntheticUidUser2: MockFirebaseUser = {
+    uid: 'synthetic-admin-uid-002',
+    email: 'admin2.temp@example.test',
     displayName: 'Admin 2 Temp',
   };
 
   assert(
-    isBfaAdminUser({}, tempAdmin1User as any),
-    'Admin 1 UID (UbYPHGfX3gTL8H38GTg50nATd042) diterima sebagai Admin via Temporary Allowlist'
+    !isBfaAdminUser({}, syntheticUidUser1 as any),
+    'Pengguna UID sintetis 1 TANPA custom claims sah WAJIB DITOLAK (tidak ada bypass UID allowlist)'
   );
   assert(
-    isBfaAdminUser({}, tempAdmin2User as any),
-    'Admin 2 UID (h826b0NzwyRePEG2TvWCekIw7AG2) diterima sebagai Admin via Temporary Allowlist'
-  );
-
-  // Uji kadaluarsa (mocking date after Feb 13, 2027)
-  const originalDate = Date;
-  class MockDate extends Date {
-    constructor(...args: any[]) {
-      if (args.length === 0) {
-        super('2027-02-14T00:00:00Z');
-      } else {
-        super(...(args as [any]));
-      }
-    }
-  }
-  (global as any).Date = MockDate;
-
-  assert(
-    !isBfaAdminUser({}, tempAdmin1User as any),
-    'Admin 1 UID ditolak setelah melewati tanggal kadaluarsa (Feb 13, 2027)'
+    !isBfaAdminUser({}, syntheticUidUser2 as any),
+    'Pengguna UID sintetis 2 TANPA custom claims sah WAJIB DITOLAK (tidak ada bypass UID allowlist)'
   );
   assert(
-    !isBfaAdminUser({}, tempAdmin2User as any),
-    'Admin 2 UID ditolak setelah melewati tanggal kadaluarsa (Feb 13, 2027)'
+    !isBfaAdminUser(null, syntheticUidUser1 as any),
+    'Pengguna UID sintetis 1 dengan claims null WAJIB DITOLAK fail-closed'
   );
-
-  (global as any).Date = originalDate;
   const adminEmailNoClaims: MockFirebaseUser = {
     uid: 'admin-fake-uid',
     email: 'admin@bfahub.internal',
@@ -199,24 +180,24 @@ function runSessionRecoveryTests() {
     'Akun email admin@bfahub.internal dengan claims null WAJIB DITOLAK sebagai Admin'
   );
 
-  const edysunEmailNoClaims: MockFirebaseUser = {
-    uid: 'edysun-fake-uid',
-    email: 'edysun@bfahub.internal',
-    displayName: 'Coach Edysun',
+  const admin2EmailNoClaims: MockFirebaseUser = {
+    uid: 'admin2-fake-uid',
+    email: 'admin2@bfahub.internal',
+    displayName: 'Admin Operasional 2',
   };
   assert(
-    !isBfaAdminUser({}, edysunEmailNoClaims as any),
-    'Akun email edysun@bfahub.internal TANPA custom claims sah WAJIB DITOLAK sebagai Admin'
+    !isBfaAdminUser({}, admin2EmailNoClaims as any),
+    'Akun email admin2@bfahub.internal TANPA custom claims sah WAJIB DITOLAK sebagai Admin'
   );
 
   const prodAdminEmailNoClaims: MockFirebaseUser = {
     uid: 'admin-prod-fake-uid',
-    email: 'admin@bfa.my.id',
+    email: 'admin@example.test',
     displayName: 'Administrator',
   };
   assert(
     !isBfaAdminUser({}, prodAdminEmailNoClaims as any),
-    'Akun email admin@bfa.my.id TANPA custom claims sah WAJIB DITOLAK sebagai Admin'
+    'Akun email admin@example.test TANPA custom claims sah WAJIB DITOLAK sebagai Admin'
   );
 
   // Akun dengan role selain admin (misal parent atau coach) walaupun email admin WAJIB DITOLAK
@@ -225,8 +206,20 @@ function runSessionRecoveryTests() {
     'Akun email admin dengan klaim { role: "parent" } DITOLAK sebagai Admin'
   );
   assert(
-    !isBfaAdminUser({ role: 'coach' }, edysunEmailNoClaims as any),
-    'Akun email edysun dengan klaim { role: "coach" } DITOLAK sebagai Admin'
+    !isBfaAdminUser({ role: 'coach' }, admin2EmailNoClaims as any),
+    'Akun email admin2 dengan klaim { role: "coach" } DITOLAK sebagai Admin'
+  );
+  assert(
+    isBfaCoachUser({ role: 'coach' }, admin2EmailNoClaims as any),
+    'Akun dengan klaim { role: "coach" } dikenali sebagai Pelatih (Coach) tanpa eskalasi Admin'
+  );
+  assert(
+    !isBfaCoachUser({ role: 'admin', coach: true }, admin1User as any),
+    'isBfaCoachUser mengembalikan false jika pengguna sudah memiliki hak Admin'
+  );
+  assert(
+    resolveCoachDisplayName({ uid: 'c1', email: 'hendra@bfahub.internal', displayName: null } as any) === 'Pelatih hendra',
+    'resolveCoachDisplayName menghasilkan label Pelatih yang valid'
   );
 
   // Penolakan berdasarkan username sintetis atau display name
@@ -245,10 +238,10 @@ function runSessionRecoveryTests() {
   // ------------------------------------------------------------------
   console.log('\n--- 4. Simulasi Pemulihan Sesi State Machine pada Refresh ---');
 
-  // Helper simulasi logic App.tsx saat onAuthStateChanged
+  // Helper simulasi logic App.tsx saat onAuthStateChanged (H-04 FAIL-CLOSED)
   function simulateAuthObserver(
     firebaseSession: { user: MockFirebaseUser; authUser: AuthUser; claims: any } | null,
-    mockLocalStorage: Record<string, string>,
+    _mockLocalStorage: Record<string, string>,
     currentSavedRoute: RouteId
   ): {
     state: 'checking' | 'authenticated' | 'unauthenticated';
@@ -257,46 +250,37 @@ function runSessionRecoveryTests() {
     activeRoute: RouteId;
   } {
     if (firebaseSession && firebaseSession.authUser) {
-      // Admin session verified
+      const role = firebaseSession.authUser.role;
       let activeRoute = currentSavedRoute;
-      if (!activeRoute || activeRoute.startsWith('parent-')) {
-        activeRoute = 'dashboard';
+      if (role === 'parent') {
+        if (!activeRoute || !activeRoute.startsWith('parent-')) {
+          activeRoute = 'parent-dashboard';
+        }
+      } else if (role === 'coach') {
+        const coachAllowed: RouteId[] = ['students', 'attendance', 'erapport', 'fingerprint'];
+        if (!coachAllowed.includes(activeRoute)) {
+          activeRoute = 'attendance';
+        }
+      } else {
+        if (!activeRoute || activeRoute.startsWith('parent-')) {
+          activeRoute = 'dashboard';
+        }
       }
       return {
         state: 'authenticated',
-        role: 'admin',
+        role,
         currentUser: firebaseSession.authUser,
         activeRoute,
       };
-    } else {
-      // Firebase auth is null -> Check for valid Parent session in localStorage
-      let recoveredParent: AuthUser | null = null;
-      try {
-        const raw = mockLocalStorage['bfa_parent_session'] || mockLocalStorage['bfa_auth_user'];
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && parsed.role === 'parent' && (parsed.studentId || parsed.emailOrPhone)) {
-            recoveredParent = parsed;
-          }
-        }
-      } catch {}
-
-      if (recoveredParent) {
-        return {
-          state: 'authenticated',
-          role: 'parent',
-          currentUser: recoveredParent,
-          activeRoute: currentSavedRoute.startsWith('parent-') ? currentSavedRoute : 'parent-dashboard',
-        };
-      }
-
-      return {
-        state: 'unauthenticated',
-        role: 'admin',
-        currentUser: null,
-        activeRoute: 'dashboard',
-      };
     }
+
+    // H-04 FAIL-CLOSED: Tanpa sesi Firebase Auth aktif, JANGAN pernah memulihkan sesi dari localStorage
+    return {
+      state: 'unauthenticated',
+      role: 'admin',
+      currentUser: null,
+      activeRoute: 'dashboard',
+    };
   }
 
   // Uji Skenario 4.1: Admin 1 refresh saat berada di rute 'dashboard'
@@ -323,33 +307,50 @@ function runSessionRecoveryTests() {
     'Skenario 4.3: Admin 1 otomatis dikembalikan ke Dashboard Admin (tidak terjebak di parent-dashboard)'
   );
 
-  // Uji Skenario 4.4: Admin 2 (Coach Edysun) refresh saat berada di rute 'keuangan'
+  // Uji Skenario 4.4: Admin 2 refresh saat berada di rute 'keuangan'
   const admin2Session = {
     user: admin2User,
-    authUser: { role: 'admin' as Role, name: 'Coach Edysun', emailOrPhone: 'edysun@bfahub.internal' },
+    authUser: { role: 'admin' as Role, name: 'Admin Operasional 2', emailOrPhone: 'admin2@bfahub.internal' },
     claims: { role: 'admin' },
   };
   const resAdmin2Keuangan = simulateAuthObserver(admin2Session, {}, 'keuangan');
   assert(resAdmin2Keuangan.state === 'authenticated', 'Skenario 4.4: Admin 2 state "authenticated"');
   assert(resAdmin2Keuangan.role === 'admin', 'Skenario 4.4: Admin 2 role tetap "admin"');
-  assert(resAdmin2Keuangan.currentUser?.name === 'Coach Edysun', 'Skenario 4.4: Nama Admin 2 adalah "Coach Edysun"');
+  assert(resAdmin2Keuangan.currentUser?.name === 'Admin Operasional 2', 'Skenario 4.4: Nama Admin 2 adalah "Admin Operasional 2"');
   assert(resAdmin2Keuangan.activeRoute === 'keuangan', 'Skenario 4.4: Admin 2 tetap di modul "keuangan"');
 
-  // Uji Skenario 4.5: Parent refresh (Firebase session is null)
-  const mockStorageParent: Record<string, string> = {
+  // Uji Skenario 4.5a: Parent refresh dengan Firebase Auth aktif (claims valid) -> DIPULIHKAN
+  const parentVerifiedSession = {
+    user: { uid: 'parent_BFA-001', email: null, displayName: 'Wali Ahmad' },
+    authUser: {
+      role: 'parent' as Role,
+      name: 'Wali Ahmad',
+      emailOrPhone: '081234567890',
+      studentId: 'BFA-001',
+      studentIds: ['BFA-001'],
+      studentName: 'Ahmad Futsal',
+    },
+    claims: { role: 'parent', studentId: 'BFA-001', studentIds: ['BFA-001'] },
+  };
+  const resParentRefreshVerified = simulateAuthObserver(parentVerifiedSession, {}, 'parent-attendance');
+  assert(resParentRefreshVerified.state === 'authenticated', 'Skenario 4.5a: Parent terverifikasi Firebase Auth tetap "authenticated" saat refresh');
+  assert(resParentRefreshVerified.role === 'parent', 'Skenario 4.5a: Parent role dipulihkan sebagai "parent"');
+  assert(resParentRefreshVerified.currentUser?.studentId === 'BFA-001', 'Skenario 4.5a: ID Siswa Parent tetap BFA-001');
+  assert(resParentRefreshVerified.activeRoute === 'parent-attendance', 'Skenario 4.5a: Parent tetap di rute "parent-attendance"');
+
+  // Uji Skenario 4.5b (H-04): Firebase Auth null + forged bfa_parent_session di localStorage -> FAIL-CLOSED UNAUTHENTICATED
+  const forgedStorageParent: Record<string, string> = {
     bfa_parent_session: JSON.stringify({
       role: 'parent',
-      name: 'Wali Ahmad',
+      name: 'Wali Palsu',
       emailOrPhone: '081234567890',
       studentId: 'BFA-001',
       studentName: 'Ahmad Futsal',
     }),
   };
-  const resParentRefresh = simulateAuthObserver(null, mockStorageParent, 'parent-attendance');
-  assert(resParentRefresh.state === 'authenticated', 'Skenario 4.5: Parent state "authenticated"');
-  assert(resParentRefresh.role === 'parent', 'Skenario 4.5: Parent role dipulihkan sebagai "parent"');
-  assert(resParentRefresh.currentUser?.studentId === 'BFA-001', 'Skenario 4.5: ID Siswa Parent tetap BFA-001');
-  assert(resParentRefresh.activeRoute === 'parent-attendance', 'Skenario 4.5: Parent tetap di rute "parent-attendance"');
+  const resForgedParent = simulateAuthObserver(null, forgedStorageParent, 'parent-attendance');
+  assert(resForgedParent.state === 'unauthenticated', 'Skenario 4.5b (H-04): Sesi localStorage palsu tanpa Firebase Auth DITOLAK (unauthenticated)');
+  assert(resForgedParent.currentUser === null, 'Skenario 4.5b (H-04): currentUser tetap null tanpa token Firebase Auth');
 
   // Uji Skenario 4.6: Pengguna Logout / Sesi Tidak Ada (Keduanya null)
   const resUnauth = simulateAuthObserver(null, {}, 'dashboard');
@@ -364,6 +365,12 @@ function runSessionRecoveryTests() {
   function evaluateRouteGuard(userRole: Role, targetRoute: RouteId): RouteId {
     if (userRole === 'parent' && !targetRoute.startsWith('parent-')) {
       return 'parent-dashboard';
+    }
+    if (userRole === 'coach') {
+      const coachAllowed: RouteId[] = ['students', 'attendance', 'erapport', 'fingerprint'];
+      if (!coachAllowed.includes(targetRoute)) {
+        return 'attendance';
+      }
     }
     if (userRole === 'admin' && targetRoute.startsWith('parent-')) {
       return 'dashboard';
@@ -387,55 +394,70 @@ function runSessionRecoveryTests() {
     evaluateRouteGuard('parent', 'parent-attendance') === 'parent-attendance',
     'Parent diizinkan mengakses modul "parent-attendance"'
   );
+  assert(
+    evaluateRouteGuard('coach', 'keuangan') === 'attendance',
+    'Coach diblokir dari modul "keuangan" dan diarahkan ke "attendance"'
+  );
+  assert(
+    evaluateRouteGuard('coach', 'invoices') === 'attendance',
+    'Coach diblokir dari modul "invoices" dan diarahkan ke "attendance"'
+  );
+  assert(
+    evaluateRouteGuard('coach', 'erapport') === 'erapport',
+    'Coach diizinkan mengakses modul "erapport"'
+  );
 
   // ------------------------------------------------------------------
-  // 6. Uji Isolasi Logout & Perlindungan Sesi Parent (Add-Only / Security Review)
+  // 6. Uji Pembersihan Total Cache & Sesi Saat Logout (H-03 & H-04)
   // ------------------------------------------------------------------
-  console.log('\n--- 6. Uji Isolasi Logout & Perlindungan Sesi Parent ---');
+  console.log('\n--- 6. Uji Pembersihan Total Cache & Sesi Saat Logout (H-03 & H-04) ---');
 
-  function simulateLogout(
-    currentRole: Role,
-    storage: Record<string, string>
-  ): Record<string, string> {
-    const nextStorage = { ...storage };
-    // Admin logout clears admin keys, but MUST NOT disturb bfa_parent_session
-    delete nextStorage['bfa_auth_user'];
-    delete nextStorage['bfa_active_role'];
-    delete nextStorage['bfa_current_route'];
-    if (currentRole === 'parent') {
-      delete nextStorage['bfa_parent_session'];
-    }
-    return nextStorage;
-  }
+  const createMemoryStorage = (seed: Record<string, string>) => {
+    const map = new Map<string, string>(Object.entries(seed));
+    return {
+      get length() {
+        return map.size;
+      },
+      key(idx: number) {
+        return Array.from(map.keys())[idx] ?? null;
+      },
+      getItem(k: string) {
+        return map.has(k) ? map.get(k)! : null;
+      },
+      setItem(k: string, v: string) {
+        map.set(k, String(v));
+      },
+      removeItem(k: string) {
+        map.delete(k);
+      },
+      clear() {
+        map.clear();
+      },
+    };
+  };
 
-  const initialStorageWithBoth: Record<string, string> = {
-    bfa_auth_user: JSON.stringify({ role: 'admin', name: 'Admin BFA', emailOrPhone: 'admin@bfa.my.id' }),
+  const mockLocalStore = createMemoryStorage({
+    bfa_auth_user: JSON.stringify({ role: 'admin', name: 'Admin BFA', emailOrPhone: 'admin@example.test' }),
     bfa_active_role: 'admin',
     bfa_current_route: 'dashboard',
     bfa_parent_session: JSON.stringify({ role: 'parent', name: 'Wali Ahmad', studentId: 'BFA-001' }),
-  };
+    bfa_students: '[{"id":"BFA-001","phone":"081234567890"}]',
+    bfa_invoices: '[{"id":"INV-1","amount":200000}]',
+    bfa_cash_mutations: '[{"id":"MUT-1","amount":200000}]',
+    'bfa_cache_v2:admin:admin_bfa:students': '[{"id":"BFA-001"}]',
+  });
+  const mockSessionStore = createMemoryStorage({ temp_token: 'abc' });
 
-  // Simulasi: Admin melakukan Logout
-  const storageAfterAdminLogout = simulateLogout('admin', initialStorageWithBoth);
-  assert(
-    !storageAfterAdminLogout['bfa_auth_user'],
-    'Logout Admin menghapus bfa_auth_user'
-  );
-  assert(
-    !storageAfterAdminLogout['bfa_active_role'],
-    'Logout Admin menghapus bfa_active_role'
-  );
-  assert(
-    storageAfterAdminLogout['bfa_parent_session'] !== undefined,
-    'Logout Admin TIDAK MENGGANGGU / TIDAK MENGHAPUS bfa_parent_session akun Parent yang tidak aktif'
-  );
+  clearAllBfaClientCaches(mockLocalStore, mockSessionStore);
 
-  // Simulasi: Parent melakukan Logout
-  const storageAfterParentLogout = simulateLogout('parent', storageAfterAdminLogout);
-  assert(
-    !storageAfterParentLogout['bfa_parent_session'],
-    'Logout Parent menghapus bfa_parent_session miliknya secara bersih'
-  );
+  assert(!mockLocalStore.getItem('bfa_auth_user'), 'Logout menghapus bfa_auth_user');
+  assert(!mockLocalStore.getItem('bfa_active_role'), 'Logout menghapus bfa_active_role');
+  assert(!mockLocalStore.getItem('bfa_parent_session'), 'Logout menghapus bfa_parent_session (mencegah sisa sesi lintas pengguna)');
+  assert(!mockLocalStore.getItem('bfa_students'), 'Logout menghapus cache unscoped bfa_students');
+  assert(!mockLocalStore.getItem('bfa_invoices'), 'Logout menghapus cache unscoped bfa_invoices');
+  assert(!mockLocalStore.getItem('bfa_cash_mutations'), 'Logout menghapus cache unscoped bfa_cash_mutations');
+  assert(!mockLocalStore.getItem('bfa_cache_v2:admin:admin_bfa:students'), 'Logout menghapus seluruh cache terskopi bfa_cache_v2:*');
+  assert(mockSessionStore.length === 0, 'Logout membersihkan sessionStorage secara menyeluruh');
 
   console.log('\n======================================================================');
   console.log(`HASIL AKHIR: ${passed} Lulus, ${failed} Gagal`);
