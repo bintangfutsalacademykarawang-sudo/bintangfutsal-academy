@@ -16,7 +16,8 @@
     "test:rules": "NODE_ENV=test tsx tests/firestore-rules-emulator.test.ts",
     "test:staging": "NODE_ENV=test npx tsx tests/staging-backend.test.ts && NODE_ENV=test npx tsx tests/frontend-backend-integration.test.ts",
     "test:emulator": "tsx tests/emulator-synthetic.test.ts",
-    "emulators:start": "firebase emulators:start --only auth,firestore"
+    "emulators:start": "firebase emulators:start --only auth,firestore",
+    "test:security": "NODE_ENV=test tsx tests/login-rate-limiter.test.ts && NODE_ENV=test tsx tests/distributed-rate-limiter.test.ts && NODE_ENV=test tsx tests/parent-custom-token-hardening.test.ts && NODE_ENV=test tsx tests/parent-payment-confirmation.test.ts && NODE_ENV=test tsx tests/phase3b6-security-remediation.test.ts && NODE_ENV=test tsx tests/phase3b62-high-risk-remediation.test.ts && NODE_ENV=test tsx tests/phase3b64-remediation.test.ts && NODE_ENV=test tsx tests/phase3b66-remediation.test.ts && NODE_ENV=test tsx tests/wif-production-keyless.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
