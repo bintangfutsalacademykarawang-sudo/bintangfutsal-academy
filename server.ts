@@ -149,16 +149,18 @@ async function startServer() {
     );
   }
 
+  // Local server may use the emulator explicitly; cloud Production requires the full WIF opt-in.
+  // Legacy is intentionally not a default runtime target while source-project recovery is pending.
   const targetProject = allowProductionTarget
     ? PRODUCTION_PROJECT_ID
     : isExplicitEmulator
       ? EMULATOR_PROJECT_ID
-      : LEGACY_PROJECT_ID;
+      : 'UNVERIFIED';
   const envMode = allowProductionTarget
     ? 'production'
     : isExplicitEmulator
       ? 'emulator'
-      : 'legacy';
+      : 'unconfigured';
 
 
   const app = express();
@@ -190,9 +192,13 @@ async function startServer() {
         oidcAudience: validatedProdEnv.oidcAudience,
         expectedSubject: validatedProdEnv.expectedSubject,
       });
+    } else if (isExplicitEmulator) {
+      initFirebaseAdmin({ projectId: EMULATOR_PROJECT_ID });
+      store = new FirestoreBackendStore(EMULATOR_PROJECT_ID);
     } else {
-      initFirebaseAdmin({ projectId: targetProject });
-      store = new FirestoreBackendStore(targetProject);
+      throw new Error(
+        '[TARGET GUARD] Server backend dinonaktifkan secara fail-closed: gunakan emulator lokal eksplisit atau konfigurasi lengkap WIF Production. Tidak ada fallback ke Firebase Legacy.'
+      );
     }
     console.log(`[BFA HUB Server] Berhasil menginisialisasi FirestoreBackendStore untuk ${targetProject} (DB: ${store.databaseId}).`);
   } catch (err: any) {
