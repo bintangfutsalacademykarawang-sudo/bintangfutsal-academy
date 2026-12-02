@@ -39,6 +39,9 @@ jobs:
       - name: Automated regression and security tests
         run: bun run test
 
+      - name: Extended authentication and security tests
+        run: bun run test:security
+
       - name: Backend and frontend integration tests
         run: bun run test:staging
 
