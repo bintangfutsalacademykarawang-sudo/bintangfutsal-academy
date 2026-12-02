@@ -39,5 +39,20 @@ jobs:
       - name: Automated regression and security tests
         run: bun run test
 
+      - name: Backend and frontend integration tests
+        run: bun run test:staging
+
+      - name: Synthetic emulator regression tests
+        run: bun run test:emulator
+
+      - name: Set up Java 21 for Firebase Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Firestore Security Rules emulator tests
+        run: bunx firebase-tools emulators:exec --only firestore --project demo-bfa-hub-rules-test "bun run test:rules"
+
       - name: Production build
         run: bun run build
