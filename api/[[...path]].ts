@@ -141,15 +141,13 @@ const vercelEnv = process.env.VERCEL_ENV; // 'production' | 'preview' | 'develop
 const allowProductionTarget = process.env.BFA_ALLOW_PRODUCTION_TARGET === 'true';
 const rawConfiguredProject = (process.env.FIREBASE_PROJECT_ID || process.env.GCLOUD_PROJECT || '').trim();
 
-// Zero fallback: mode Production opt-in TIDAK boleh jatuh ke Legacy; mode default tetap Legacy-locked
-const targetProject = allowProductionTarget
-  ? rawConfiguredProject
-  : rawConfiguredProject || LEGACY_PROJECT_ID;
+// Fail-closed: Vercel API tidak pernah memilih Legacy sebagai target default.
+const targetProject = allowProductionTarget ? rawConfiguredProject : 'UNVERIFIED';
 const envMode = allowProductionTarget
   ? 'production'
   : vercelEnv === 'preview'
     ? 'preview'
-    : 'legacy';
+    : 'unconfigured';
 
 let adminInitError: string | null = null;
 let validatedProdConfig: ValidatedProductionRoutingConfig | null = null;
@@ -170,24 +168,9 @@ if (allowProductionTarget) {
     adminInitError = redactWifSecrets(adminErr?.message || 'Gagal menginisialisasi Firebase Admin Production');
     console.warn('[Vercel Catch-All] Firebase Admin Production init notice:', adminInitError);
   }
-} else if (targetProject === LOCKED_PRODUCTION_PROJECT_ID) {
-  adminInitError = `[PRODUCTION LOCK] Proyek "${LOCKED_PRODUCTION_PROJECT_ID}" dikunci dan dilarang diakses sebelum cutover terverifikasi.`;
-} else if (targetProject !== LEGACY_PROJECT_ID) {
-  adminInitError = `[TARGET GUARD] Project ID "${targetProject}" ditolak; hanya "${LEGACY_PROJECT_ID}" yang diizinkan pada konfigurasi aktif.`;
 } else {
-  try {
-    initFirebaseAdmin({
-      projectId: targetProject,
-      serviceAccountId:
-        process.env.FIREBASE_SERVICE_ACCOUNT_EMAIL ||
-        process.env.FIREBASE_SERVICE_ACCOUNT_ID ||
-        process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL ||
-        LEGACY_SERVICE_ACCOUNT_EMAIL,
-    });
-  } catch (adminErr: any) {
-    adminInitError = redactWifSecrets(adminErr?.message || 'Gagal menginisialisasi Firebase Admin');
-    console.warn('[Vercel Catch-All] Firebase Admin init notice:', adminInitError);
-  }
+  adminInitError =
+    '[TARGET GUARD] Backend Vercel dinonaktifkan secara fail-closed: BFA_ALLOW_PRODUCTION_TARGET=true dan seluruh konfigurasi WIF Production wajib diverifikasi. Tidak ada fallback atau inisialisasi Firebase Legacy.';
 }
 
 const app = express();
