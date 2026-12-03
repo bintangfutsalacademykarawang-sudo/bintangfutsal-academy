@@ -274,22 +274,12 @@ async function runFirestoreRulesTests() {
       assert.equal(snap.data()?.lastSequence, 83);
     });
 
-    // 8. Admin can update non-PII operational fields on /students/BFA-016, but CANNOT write PII/password/hasCustomPassword directly via Client SDK
-    await runCase('8. Admin dapat memperbarui field non-PII /students/BFA-016, tetapi ditolak menulis PII/customPassword/hasCustomPassword via Client SDK', async () => {
-      await assertSucceeds(
-        updateDoc(doc(adminDb, 'students', 'BFA-016'), { nickname: 'Fadhil Update' })
-      );
-      const updated = await assertSucceeds(getDoc(doc(adminDb, 'students', 'BFA-016')));
-      assert.equal(updated.data()?.nickname, 'Fadhil Update');
-      await assertFails(
-        updateDoc(doc(adminDb, 'students', 'BFA-016'), { phone: '081200009999' })
-      );
-      await assertFails(
-        updateDoc(doc(adminDb, 'students', 'BFA-016'), { customPassword: 'plaintext_leak' })
-      );
-      await assertFails(
-        updateDoc(doc(adminDb, 'students', 'BFA-016'), { hasCustomPassword: false })
-      );
+    // 8. Semua update dokumen siswa melalui Trusted Backend; Client SDK read-only.
+    await runCase('8. Semua update /students ditolak untuk seluruh Client SDK termasuk Admin', async () => {
+      await assertFails(updateDoc(doc(adminDb, 'students', 'BFA-016'), { nickname: 'Fadhil Update' }));
+      await assertFails(updateDoc(doc(adminDb, 'students', 'BFA-016'), { phone: '081200009999' }));
+      await assertFails(updateDoc(doc(adminDb, 'students', 'BFA-016'), { customPassword: 'plaintext_leak' }));
+      await assertFails(updateDoc(doc(adminDb, 'students', 'BFA-016'), { hasCustomPassword: false }));
     });
 
     // 9. Backend Admin SDK pathway obeys application registration lock (Admin SDK itself bypasses Rules)
@@ -359,9 +349,9 @@ async function runFirestoreRulesTests() {
       await assertSucceeds(getDoc(doc(adminDb, 'cashMutations', 'MUT-001')));
     });
 
-    // 12. PVR valid Parent create -> ALLOWED; status/verifiedBy spoofing or cross-student -> DENIED; update/delete -> DENIED
-    await runCase('12. PVR hanya boleh dibuat Parent pemilik dengan status MENUNGGU_VERIFIKASI; spoofing status/field/update/delete ditolak', async () => {
-      await assertSucceeds(
+    // 12. PVR seluruh operasi Client SDK ditolak; Parent wajib memakai endpoint Trusted Backend.
+    await runCase('12. PVR create/update/delete ditolak untuk semua Client SDK', async () => {
+      await assertFails(
         setDoc(doc(parentDb, 'paymentVerificationRequests', 'PVR-VALID-1'), {
           id: 'PVR-VALID-1',
           referenceNumber: 'TRF-2026-001',
@@ -548,7 +538,7 @@ async function runFirestoreRulesTests() {
       await assertFails(
         updateDoc(doc(parentDb, 'studentReports', 'BFA-016'), { coachNote: 'Parent Bypass' })
       );
-      await assertSucceeds(
+      await assertFails(
         updateDoc(doc(adminDb, 'studentReports', 'BFA-016'), { coachNote: 'Disahkan Admin' })
       );
     });
