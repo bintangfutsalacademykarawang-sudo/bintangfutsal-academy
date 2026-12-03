@@ -1736,55 +1736,20 @@ export function formatFirestoreErrorMessage(error: any): string {
 export async function savePaymentVerificationRequest(
   request: PaymentVerificationRequest
 ): Promise<void> {
-  try {
-    if (!request || !request.id || typeof request.id !== 'string' || !request.id.trim()) {
-      throw new Error('ID Permintaan verifikasi tidak valid.');
-    }
-    const cleanId = request.id.trim();
-    const reqRef = doc(db, PAYMENT_VERIFICATIONS_COLLECTION, cleanId);
-
-    // Pemeriksaan idempotency: jika dokumen konfirmasi ini sudah pernah tersimpan,
-    // jangan overwrite atau trigger 'allow update' yang dibatasi di Rules.
-    try {
-      const existingSnap = await getDoc(reqRef);
-      if (existingSnap.exists()) {
-        console.info(`[PaymentVerification] Dokumen ${cleanId} sudah tersimpan di Firestore (Idempotent).`);
-        return;
-      }
-    } catch (checkErr) {
-      console.warn('[PaymentVerification] Pengecekan idempotensi awal dilewati:', checkErr);
-    }
-
-    // Pastikan field terlarang Admin tidak pernah ikut dikirim oleh Client SDK saat create
-    const {
-      verifiedAt: _va,
-      verifiedBy: _vb,
-      rejectionReason: _rr,
-      cancelledAt: _ca,
-      cancelledBy: _cb,
-      cancellationReason: _cr,
-      cancelledPaymentId: _cpi,
-      processedPaymentIds: _ppi,
-      processedMutationIds: _pmi,
-      ...parentCreatableFields
-    } = request;
-
-    const nowIso = new Date().toISOString();
-    // Gunakan setDoc murni tanpa { merge: true } agar dievaluasi sebagai 'create' pada firestore.rules
-    await setDoc(
-      reqRef,
-      cleanForFirestore({
-        ...parentCreatableFields,
-        id: cleanId,
-        status: 'MENUNGGU_VERIFIKASI' as const,
-        createdAt: request.createdAt || nowIso,
-        updatedAt: nowIso,
-      })
-    );
-  } catch (error) {
-    console.error('Failed to save payment verification request to Firestore:', error);
-    throw error;
+  if (!request || !request.id || typeof request.id !== 'string' || !request.id.trim()) {
+    throw new Error('ID Permintaan verifikasi tidak valid.');
   }
+  await callTrustedBackendJson('/payment-verifications/create', 'POST', {
+    id: request.id.trim(),
+    referenceNumber: request.referenceNumber,
+    studentId: request.studentId,
+    amount: request.amount,
+    paymentMethod: request.paymentMethod,
+    invoiceIds: request.invoiceIds,
+    invoiceDetails: request.invoiceDetails,
+    notes: request.notes,
+    proofUrl: request.proofUrl,
+  });
 }
 
 export function subscribeToPaymentVerificationRequests(
