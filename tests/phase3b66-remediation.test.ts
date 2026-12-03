@@ -1600,15 +1600,8 @@ async function runPhase3b66Suite() {
       const norm = studentsBlock[1].replace(/\s+/g, ' ');
       assert.ok(norm.includes('allow create: if false;'), `${label}: create wajib false`);
       assert.ok(norm.includes('allow delete: if false;'), `${label}: delete wajib false`);
-      assert.ok(
-        norm.includes("'customPassword'") &&
-          norm.includes("'hasCustomPassword'") &&
-          norm.includes("'phone'") &&
-          norm.includes("'birthPlace'") &&
-          norm.includes("'birthDate'") &&
-          norm.includes("'documents'"),
-        `${label}: allow update wajib memblokir customPassword, hasCustomPassword, phone, birthPlace, birthDate, dan documents`
-      );
+      assert.ok(norm.includes('allow update: if false;'), `${label}: seluruh client update siswa wajib ditutup; update hanya melalui Trusted Backend`);
+      assert.ok(!/allow\\s+(?:create|update|delete)\\s*:\\s*(?!if false\\s*;)/.test(norm), `${label}: tidak boleh ada client create/update/delete pada students`);
       assert.ok(!norm.includes('isCoach()'), `${label}: Coach tidak boleh memiliki akses baca/tulis pada /students/{studentId}`);
     }
   });
