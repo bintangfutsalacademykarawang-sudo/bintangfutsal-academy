@@ -43,9 +43,8 @@ async function runRemediationTests() {
     assert.ok(normStudentsBlock.includes('allow create: if false;'), 'students wajib allow create: if false');
     assert.ok(normStudentsBlock.includes('allow delete: if false;'), 'students wajib allow delete: if false (backend-only)');
     assert.ok(
-      normStudentsBlock.includes("!request.resource.data.diff(resource.data).affectedKeys().hasAny([ 'customPassword', 'hasCustomPassword', 'phone', 'birthPlace', 'birthDate', 'documents' ])") ||
-        normStudentsBlock.includes("!request.resource.data.diff(resource.data).affectedKeys().hasAny(['customPassword', 'hasCustomPassword', 'phone', 'birthPlace', 'birthDate', 'documents'])"),
-      'students update wajib memblokir mutasi PII, customPassword, dan hasCustomPassword melalui Client SDK'
+      normStudentsBlock.includes('allow update: if false;'),
+      'students update wajib sepenuhnya melalui Trusted Backend dan ditolak untuk semua Client SDK'
     );
     assert.ok(!normStudentsBlock.includes("request.resource.data.registrationStatus == 'MENUNGGU_VERIFIKASI'"));
 
