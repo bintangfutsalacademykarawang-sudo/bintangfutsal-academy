@@ -794,7 +794,7 @@ async function runPhase3b64Suite() {
       const repBlock = content.match(/match \/studentReports\/\{studentId\}\s*\{([\s\S]*?)\n\s*\}/);
       assert.ok(repBlock, `${file}: blok studentReports harus ada`);
       assert.ok(repBlock[1].includes('allow write: if false;'), `${file}: studentReports seluruh client write wajib ditutup; perubahan hanya melalui Trusted Backend`);
-      assert.ok(!/allow\s+(?:create|update|delete|write)[^;]*;/.test(repBlock[1].replace(/allow\s+read[^;]*;/g, '')), `${file}: tidak boleh ada izin client create/update/delete/write pada studentReports`);
+      assert.ok(!/allow\s+(?:create|update|delete)\s*:/.test(repBlock[1]), `${file}: tidak boleh ada izin client create/update/delete pada studentReports`);\n      assert.ok(!/allow\s+write\s*:\s*(?!if false\s*;)/.test(repBlock[1]), `${file}: seluruh client write studentReports harus tetap ditutup`);
       assert.ok(repBlock[1].includes('isCoach()'), `${file}: Coach read studentReports tetap dipertahankan`);
     }
   });
