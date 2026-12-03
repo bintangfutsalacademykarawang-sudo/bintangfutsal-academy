@@ -19,28 +19,28 @@ import {
   REGISTRATION_DISABLED_CODE,
   REGISTRATION_DISABLED_MESSAGE,
   UNIFORM_PARENT_AUTH_ERROR_MESSAGE,
-} from './trustedBackendService';
+} from './trustedBackendService.js';
 import {
   LEGACY_PROJECT_ID,
   LEGACY_DATABASE_ID,
   PRODUCTION_PROJECT_ID,
   PRODUCTION_DATABASE_ID,
   isVerifiedFirestoreBackendStore,
-} from './firestoreBackendStore';
-import { hasVerifiedProductionWifAdminApp } from './firebaseAdminInit';
+} from './firestoreBackendStore.js';
+import { hasVerifiedProductionWifAdminApp } from './firebaseAdminInit.js';
 import crypto from 'node:crypto';
-import { runWithOidcRequestHeaders, PRODUCTION_WIF_CONSTANTS, getRuntimeVercelOidcToken, validateVercelOidcToken, exchangeOidcForGoogleStsTokenDetailed, impersonateServiceAccountDetailed, signCustomTokenWithIam, redactWifSecrets } from './keylessWifSigner';
-import { initFirebaseAdmin } from './firebaseAdminInit';
+import { runWithOidcRequestHeaders, PRODUCTION_WIF_CONSTANTS, getRuntimeVercelOidcToken, validateVercelOidcToken, exchangeOidcForGoogleStsTokenDetailed, impersonateServiceAccountDetailed, signCustomTokenWithIam, redactWifSecrets } from './keylessWifSigner.js';
+import { initFirebaseAdmin } from './firebaseAdminInit.js';
 import {
   SlidingWindowLoginRateLimiter,
   RateLimitCheckResult,
-} from './loginRateLimiter';
+} from './loginRateLimiter.js';
 import {
   createRateLimiterForRuntime,
   validateHmacSecret,
   type AsyncLoginRateLimiter,
   type AsyncRateLimitCheckResult,
-} from './rateLimitStore';
+} from './rateLimitStore.js';
 
 export type RateLimitAttemptId = string | number;
 export type RouterRateLimiter = AsyncLoginRateLimiter | SlidingWindowLoginRateLimiter;

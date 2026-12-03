@@ -7,7 +7,7 @@
  */
 
 import { getFirestore, Firestore, Transaction, FieldValue } from 'firebase-admin/firestore';
-import { initFirebaseAdmin, getWifGoogleAuthForProject, EMULATOR_PROJECT_ID } from './firebaseAdminInit';
+import { initFirebaseAdmin, getWifGoogleAuthForProject, EMULATOR_PROJECT_ID } from './firebaseAdminInit.js';
 import {
   LEGACY_PROJECT_ID,
   LEGACY_DATABASE_ID,
@@ -21,8 +21,8 @@ import {
   PRODUCTION_OIDC_EXPECTED_SUBJECT,
   assertValidDestinationWifTarget,
   assertValidSourceLegacyTarget,
-} from './vercelWifService';
-import type { VercelOidcValidationPolicy } from './keylessWifSigner';
+} from './vercelWifService.js';
+import type { VercelOidcValidationPolicy } from './keylessWifSigner.js';
 import {
   BackendDataStore,
   AttendanceActorContext,
@@ -40,7 +40,7 @@ import {
   evaluateCoachAttendanceAuthorization,
   getTodayWibDate,
   validateUniquePvrInvoiceIds,
-} from './trustedBackendService';
+} from './trustedBackendService.js';
 import {
   Student,
   StudentReport,
@@ -50,13 +50,13 @@ import {
   PaymentVerificationRequest,
   RegistrationStatus,
   TrainingSchedule,
-} from '../types';
-import { Coach } from '../types/coach';
-import { InvoicePayment } from '../types/finance';
-import { hashPasswordAsync, isPasswordHash } from './passwordHash';
-import { hashPhoneForIndex } from './loginRateLimiter';
-import { normalizePhoneNumber, buildLegacyPhoneQueryVariants } from '../utils/phoneUtils';
-import { stripStudentSecretFieldsForPublicDoc } from '../utils/piiSanitizer';
+} from '../types.js';
+import { Coach } from '../types/coach.js';
+import { InvoicePayment } from '../types/finance.js';
+import { hashPasswordAsync, isPasswordHash } from './passwordHash.js';
+import { hashPhoneForIndex } from './loginRateLimiter.js';
+import { normalizePhoneNumber, buildLegacyPhoneQueryVariants } from '../utils/phoneUtils.js';
+import { stripStudentSecretFieldsForPublicDoc } from '../utils/piiSanitizer.js';
 
 function stripUndefined<T>(obj: T): T {
   if (obj === null || obj === undefined) return obj;

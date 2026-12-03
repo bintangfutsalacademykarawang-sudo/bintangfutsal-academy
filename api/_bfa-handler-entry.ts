@@ -5,8 +5,8 @@
 
 import express from 'express';
 import admin from 'firebase-admin';
-import { createBackendRouter } from '../src/server/backendRouter';
-import { createRateLimiterForRuntime } from '../src/server/rateLimitStore';
+import { createBackendRouter } from '../src/server/backendRouter.js';
+import { createRateLimiterForRuntime } from '../src/server/rateLimitStore.js';
 import {
   FirestoreBackendStore,
   LEGACY_PROJECT_ID,
@@ -14,7 +14,7 @@ import {
   LOCKED_PRODUCTION_PROJECT_ID,
   PRODUCTION_PROJECT_ID,
   PRODUCTION_DATABASE_ID,
-} from '../src/server/firestoreBackendStore';
+} from '../src/server/firestoreBackendStore.js';
 import {
   LEGACY_SERVICE_ACCOUNT_EMAIL,
   PRODUCTION_SERVICE_ACCOUNT_EMAIL,
@@ -23,9 +23,9 @@ import {
   PRODUCTION_OIDC_AUDIENCE,
   PRODUCTION_OIDC_EXPECTED_SUBJECT,
   assertValidDestinationWifTarget,
-} from '../src/server/vercelWifService';
-import { initFirebaseAdmin } from '../src/server/firebaseAdminInit';
-import { runWithOidcRequestHeaders, redactWifSecrets } from '../src/server/keylessWifSigner';
+} from '../src/server/vercelWifService.js';
+import { initFirebaseAdmin } from '../src/server/firebaseAdminInit.js';
+import { runWithOidcRequestHeaders, redactWifSecrets } from '../src/server/keylessWifSigner.js';
 
 export interface ValidatedProductionRoutingConfig {
   projectId: string;

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { normalizePhoneNumber } from '../utils/phoneUtils';
-import { normalizeStudentIdInput } from './trustedBackendService';
+import { normalizePhoneNumber } from '../utils/phoneUtils.js';
+import { normalizeStudentIdInput } from './trustedBackendService.js';
 
 /**
  * BFA HUB — Privacy-Preserving Sliding-Window Rate Limiter

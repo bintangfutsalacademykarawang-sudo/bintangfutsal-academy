@@ -1608,7 +1608,7 @@ async function runPhase3B4WifAuditTests() {
       );
     });
 
-    await testCase('37. [Tahap D] api/[[...path]].ts validateProductionRoutingPrerequisites menolak VERCEL_ENV != production, env emulator tertinggal, & env identitas Production kosong/mismatch', async () => {
+    await testCase('37. [Tahap D] api/_bfa-handler-entry.ts validateProductionRoutingPrerequisites menolak VERCEL_ENV != production, env emulator tertinggal, & env identitas Production kosong/mismatch', async () => {
       await restoreEnvAndApps();
       delete process.env.BFA_ALLOW_PRODUCTION_TARGET;
       delete process.env.VERCEL_ENV;
@@ -1617,7 +1617,7 @@ async function runPhase3B4WifAuditTests() {
       delete process.env.FIRESTORE_EMULATOR_HOST;
       delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
 
-      const { validateProductionRoutingPrerequisites } = await import('../api/[[...path]]');
+      const { validateProductionRoutingPrerequisites } = await import('../api/_bfa-handler-entry.js');
       await restoreEnvAndApps();
 
       const validProdEnv: NodeJS.ProcessEnv = {

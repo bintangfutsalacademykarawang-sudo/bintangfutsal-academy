@@ -20,3 +20,6 @@ credentials*.json
 
 # Deployment local state
 .vercel/
+
+# Generated Vercel backend bundle
+api/_bfa-handler.js

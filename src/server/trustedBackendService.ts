@@ -11,11 +11,11 @@
  * 6. Autentikasi Parent dengan Custom Token + manajemen sandi siswa via subkoleksi /private/security.
  */
 
-import { normalizePhoneNumber } from '../utils/phoneUtils';
+import { normalizePhoneNumber } from '../utils/phoneUtils.js';
 import admin from 'firebase-admin';
 import crypto from 'crypto';
 
-import { initFirebaseAdmin } from './firebaseAdminInit';
+import { initFirebaseAdmin } from './firebaseAdminInit.js';
 import {
   generateFirebaseCustomTokenKeyless,
   isValidWifProviderResourceName,
@@ -23,7 +23,7 @@ import {
   resolveEffectiveOidcValidationPolicy,
   redactWifSecrets,
   WifSignerConfig,
-} from './keylessWifSigner';
+} from './keylessWifSigner.js';
 import {
   assertNoSandboxAdcOrStaticPrivateKey,
   assertValidDestinationWifTarget,
@@ -31,7 +31,7 @@ import {
   LEGACY_SERVICE_ACCOUNT_EMAIL,
   PRODUCTION_PROJECT_ID,
   PRODUCTION_OIDC_EXPECTED_SUBJECT,
-} from './vercelWifService';
+} from './vercelWifService.js';
 
 import {
   Student,
@@ -42,21 +42,21 @@ import {
   RegistrationStatus,
   StudentReport,
   TrainingSchedule,
-} from '../types';
-import { Coach } from '../types/coach';
-import { InvoicePayment } from '../types/finance';
+} from '../types.js';
+import { Coach } from '../types/coach.js';
+import { InvoicePayment } from '../types/finance.js';
 import {
   hashPasswordAsync,
   isPasswordHash,
   verifyPasswordHashAsync,
-} from './passwordHash';
-import { hashPhoneForIndex } from './loginRateLimiter';
+} from './passwordHash.js';
+import { hashPhoneForIndex } from './loginRateLimiter.js';
 import {
   stripStudentSecretFieldsForPublicDoc,
   stripCoachSecretFieldsForPublicDoc,
   projectStudentForCoachApi,
   projectCoachForStaffApi,
-} from '../utils/piiSanitizer';
+} from '../utils/piiSanitizer.js';
 
 export const UNIFORM_PARENT_AUTH_ERROR_MESSAGE =
   'Nomor WhatsApp, ID Siswa (NIS), atau kata sandi tidak valid, atau akun belum aktif.';

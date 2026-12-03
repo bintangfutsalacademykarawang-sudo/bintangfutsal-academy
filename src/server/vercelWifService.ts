@@ -26,7 +26,7 @@ import {
   OidcRequestHeaders,
   VercelOidcValidationPolicy,
   VercelOidcJwtPayload,
-} from './keylessWifSigner';
+} from './keylessWifSigner.js';
 
 export const LEGACY_PROJECT_ID = 'future-wonder-jwh4c';
 export const LEGACY_DATABASE_ID = 'ai-studio-bfahubbintangfut-e02f4d35-ecd3-486e-9ee5-9fa8b9a78283';

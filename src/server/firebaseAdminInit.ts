@@ -31,13 +31,13 @@ import {
   PRODUCTION_OIDC_ISSUER,
   PRODUCTION_OIDC_AUDIENCE,
   PRODUCTION_OIDC_EXPECTED_SUBJECT,
-} from './vercelWifService';
+} from './vercelWifService.js';
 import {
   isValidWifProviderResourceName,
   resolveEffectiveOidcValidationPolicy,
   redactWifSecrets,
   VercelOidcValidationPolicy,
-} from './keylessWifSigner';
+} from './keylessWifSigner.js';
 
 const KEYLESS_WIF_PROVENANCE_TOKEN = Symbol('BFA_KEYLESS_WIF_PROVENANCE');
 

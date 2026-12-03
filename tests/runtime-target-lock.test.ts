@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = process.cwd();
-const api = fs.readFileSync(path.join(root, 'api', '[[...path]].ts'), 'utf8');
-const server = fs.readFileSync(path.join(root, 'server.ts'), 'utf8');
+const api = fs.readFileSync(path.join(root, 'api', '_bfa-handler-entry.ts'), 'utf8').replace(/\r\n/g, '\n');
+const server = fs.readFileSync(path.join(root, 'server.ts'), 'utf8').replace(/\r\n/g, '\n');
 
 function check(name: string, condition: boolean) {
   assert.equal(condition, true, name);

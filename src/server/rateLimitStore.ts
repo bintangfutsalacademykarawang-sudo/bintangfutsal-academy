@@ -6,8 +6,8 @@ import {
   hashPhoneForIndex,
   type RateLimitConfig,
   type RateLimitSubjectParams,
-} from './loginRateLimiter';
-import { normalizeStudentIdInput } from './trustedBackendService';
+} from './loginRateLimiter.js';
+import { normalizeStudentIdInput } from './trustedBackendService.js';
 
 /**
  * BFA HUB — PHASE 3B.7.4 TASK E / STAGE E2.1-R2 (ARCH-OPEN-01)
