@@ -311,9 +311,8 @@ async function runPhase3b62Suite() {
       const normStudents = studentsBlock[1].replace(/\s+/g, ' ');
       assert.ok(!normStudents.includes('isCoach()'), `${label}: Coach DILARANG membaca langsung /students/{id}`);
       assert.ok(
-        normStudents.includes("!request.resource.data.diff(resource.data).affectedKeys().hasAny([ 'customPassword', 'hasCustomPassword', 'phone', 'birthPlace', 'birthDate', 'documents' ])") ||
-          normStudents.includes("!request.resource.data.diff(resource.data).affectedKeys().hasAny(['customPassword', 'hasCustomPassword', 'phone', 'birthPlace', 'birthDate', 'documents'])"),
-        `${label}: update /students/{id} wajib memblokir PII/password/hasCustomPassword diff`
+        normStudents.includes('allow update: if false;'),
+        `${label}: update /students/{id} wajib sepenuhnya melalui Trusted Backend`
       );
 
       const coachesBlock = content.match(/match \/coaches\/\{coachId\}\s*\{([\s\S]*?)match \/private\/\{docId\}/);
