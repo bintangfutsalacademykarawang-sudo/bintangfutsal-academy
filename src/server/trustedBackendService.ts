@@ -459,6 +459,7 @@ export interface BackendDataStore {
   listCashMutationsByInvoice?(invoiceId: string): Promise<CashMutation[]>;
   getPaymentVerification(id: string): Promise<PaymentVerificationRequest | null>;
   savePaymentVerification(request: PaymentVerificationRequest): Promise<void>;
+  createPaymentVerificationIfAbsent?(request: PaymentVerificationRequest): Promise<boolean>;
   getStudentPii?(studentId: string): Promise<Record<string, any> | null>;
   saveStudentPii?(studentId: string, pii: Record<string, any>): Promise<void>;
   getStudentSecurity?(studentId: string): Promise<StudentSecurityProfile | null>;
@@ -1127,6 +1128,14 @@ export class InMemoryBackendStore implements BackendDataStore {
   }
   async savePaymentVerification(request: PaymentVerificationRequest): Promise<void> {
     this.paymentVerifications.set(request.id, { ...request });
+  }
+
+  async createPaymentVerificationIfAbsent(request: PaymentVerificationRequest): Promise<boolean> {
+    return await this.withPvrLock(request.id, async () => {
+      if (this.paymentVerifications.has(request.id)) return false;
+      this.paymentVerifications.set(request.id, { ...request });
+      return true;
+    });
   }
 
   // Debug Helpers
