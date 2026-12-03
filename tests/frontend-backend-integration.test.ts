@@ -49,6 +49,8 @@ async function runIntegrationTestSuite() {
 
   const adminToken = 'verified_firebase_id_token_admin';
   const coachToken = 'verified_firebase_id_token_coach';
+  const paymentParentToken = 'verified_firebase_id_token_parent_payment';
+  let authorizedPaymentStudentId = '';
 
   app.use(
     '/api',
@@ -62,6 +64,9 @@ async function runIntegrationTestSuite() {
         }
         if (token === coachToken) {
           return { uid: 'coach-uid-1', claims: { role: 'coach', coach: true }, email: 'coach@bfa.my.id' };
+        }
+        if (token === paymentParentToken) {
+          return { uid: 'parent-uid-1', claims: { role: 'parent', parent: true, studentIds: [authorizedPaymentStudentId] }, email: 'parent@example.invalid' };
         }
         const err: any = new Error('Invalid token');
         err.statusCode = 401;
@@ -136,6 +141,66 @@ async function runIntegrationTestSuite() {
 
   assert(attendanceRes.status === 200 && attendanceRes.body.invoice?.amount === 15000, '4.1 Pelatih berhasil mencatat presensi HADIR dan sistem menerbitkan invoice latihan Rp 15.000');
   const invoiceId = attendanceRes.body.invoice.id;
+
+  // 4.2 Parent payment verification endpoint: server-side validation + atomic idempotency
+  authorizedPaymentStudentId = studentId;
+  const paymentRequestBody = {
+    id: 'PVR-INT-001',
+    studentId,
+    invoiceIds: [invoiceId],
+    amount: 5000,
+    paymentMethod: 'Transfer Bank',
+    invoiceDetails: [{ id: 'FORGED-INVOICE', amount: 999999999 }],
+    notes: 'Pembayaran sebagian',
+  };
+  const pvrHeaders = { Authorization: `Bearer ${paymentParentToken}` };
+  const pvrResults = await Promise.all([
+    request(app).post('/api/payment-verifications/create').set(pvrHeaders).send(paymentRequestBody),
+    request(app).post('/api/payment-verifications/create').set(pvrHeaders).send(paymentRequestBody),
+  ]);
+  assert(
+    pvrResults.every((result) => result.status === 201 || result.status === 200) &&
+      pvrResults.filter((result) => result.status === 201).length === 1,
+    '4.2 [ATOMIC IDEMPOTENCY] Dua request bersamaan hanya membuat satu payment verification'
+  );
+  const storedPvr = await store.getPaymentVerification('PVR-INT-001');
+  assert(
+    Boolean(storedPvr) &&
+      storedPvr?.invoiceDetails?.[0]?.id === invoiceId &&
+      storedPvr?.invoiceDetails?.[0]?.amount === 15000 &&
+      storedPvr?.invoiceDetails?.[0]?.id !== 'FORGED-INVOICE',
+    '4.3 [SERVER-TRUSTED DATA] Detail invoice berasal dari Firestore/store, bukan payload client'
+  );
+
+  const duplicateInvoiceRes = await request(app)
+    .post('/api/payment-verifications/create')
+    .set(pvrHeaders)
+    .send({ ...paymentRequestBody, id: 'PVR-INT-DUP', invoiceIds: [invoiceId, invoiceId] });
+  assert(duplicateInvoiceRes.status === 400, '4.4 [NEGATIVE] ID invoice duplikat ditolak');
+
+  const forgedInvoiceRes = await request(app)
+    .post('/api/payment-verifications/create')
+    .set(pvrHeaders)
+    .send({ ...paymentRequestBody, id: 'PVR-INT-FORGED', invoiceIds: ['INVOICE-NOT-OWNED'] });
+  assert(forgedInvoiceRes.status === 403, '4.5 [NEGATIVE] Invoice tidak dikenal/tidak dimiliki siswa ditolak');
+
+  const overpaymentPvrRes = await request(app)
+    .post('/api/payment-verifications/create')
+    .set(pvrHeaders)
+    .send({ ...paymentRequestBody, id: 'PVR-INT-OVER', amount: 15001 });
+  assert(overpaymentPvrRes.status === 400, '4.6 [NEGATIVE] Nominal melebihi sisa tagihan ditolak');
+
+  const invalidMethodRes = await request(app)
+    .post('/api/payment-verifications/create')
+    .set(pvrHeaders)
+    .send({ ...paymentRequestBody, id: 'PVR-INT-METHOD', paymentMethod: 'Metode Palsu' });
+  assert(invalidMethodRes.status === 400, '4.7 [NEGATIVE] Metode pembayaran di luar allowlist ditolak');
+
+  const invalidIdRes = await request(app)
+    .post('/api/payment-verifications/create')
+    .set(pvrHeaders)
+    .send({ ...paymentRequestBody, id: '../unsafe-id' });
+  assert(invalidIdRes.status === 400, '4.8 [NEGATIVE] ID dokumen dengan karakter path ditolak');
 
   // 5. Pembayaran Invoice Atomik & Buku Kas Mutasi (Admin Only)
   console.log('\n[5] Pengujian Integrasi Pembayaran Invoice & Buku Kas Mutasi (Admin):');
