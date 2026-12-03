@@ -1457,6 +1457,124 @@ export function createBackendRouter(options: RouterOptions = {}): Router {
   });
 
   /**
+   * POST /api/payment-verifications/create
+   * Parent membuat permintaan verifikasi pembayaran. Seluruh validasi kepemilikan,
+   * invoice, nominal, dan status dilakukan server-side sebelum Admin SDK menulis.
+   */
+  router.post('/payment-verifications/create', async (req: Request, res: Response) => {
+    try {
+      const authInfo = await verifyTokenAndGetClaims(req);
+      const claims = authInfo.claims || {};
+      const isParent = claims.parent === true || claims.role === 'parent';
+      if (!isParent) {
+        return res.status(403).json({
+          success: false,
+          error: { code: 'PERMISSION_DENIED', message: 'Hanya akun Orang Tua yang dapat mengajukan verifikasi pembayaran.' },
+        });
+      }
+
+      const body = req.body || {};
+      const requestId = typeof body.id === 'string' ? body.id.trim() : '';
+      const studentId = typeof body.studentId === 'string' ? body.studentId.trim() : '';
+      const invoiceIds = Array.isArray(body.invoiceIds)
+        ? [...new Set(body.invoiceIds.filter((id: unknown) => typeof id === 'string').map((id: string) => id.trim()).filter(Boolean))]
+        : [];
+      const amount = Number(body.amount);
+
+      if (!requestId || requestId.length > 128 || !studentId || !invoiceIds.length || invoiceIds.length > 50 ||
+          !Number.isFinite(amount) || amount <= 0) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION_FAILED', message: 'ID permintaan, siswa, daftar tagihan, dan nominal pembayaran wajib valid.' },
+        });
+      }
+
+      const allowedStudentIds = Array.isArray(claims.studentIds)
+        ? claims.studentIds.filter((id: unknown) => typeof id === 'string')
+        : (typeof claims.studentId === 'string' ? [claims.studentId] : []);
+      if (!allowedStudentIds.includes(studentId)) {
+        return res.status(403).json({
+          success: false,
+          error: { code: 'PERMISSION_DENIED', message: 'Akun Parent tidak memiliki akses ke siswa yang dipilih.' },
+        });
+      }
+
+      const existing = await service['store'].getPaymentVerification(requestId);
+      if (existing) {
+        if (existing.studentId !== studentId) {
+          return res.status(409).json({
+            success: false,
+            error: { code: 'IDEMPOTENCY_CONFLICT', message: 'ID permintaan sudah digunakan.' },
+          });
+        }
+        return res.json({ success: true, request: existing, alreadyExists: true });
+      }
+
+      const student = await service['store'].getStudent(studentId);
+      if (!student) {
+        return res.status(404).json({
+          success: false,
+          error: { code: 'NOT_FOUND', message: 'Data siswa tidak ditemukan.' },
+        });
+      }
+      const invoices = await service['store'].listInvoicesByStudent(studentId);
+      const selectedInvoices = invoices.filter((invoice) => invoiceIds.includes(invoice.id));
+      if (selectedInvoices.length !== invoiceIds.length) {
+        return res.status(403).json({
+          success: false,
+          error: { code: 'INVOICE_OWNERSHIP_INVALID', message: 'Satu atau lebih tagihan tidak ditemukan atau bukan milik siswa ini.' },
+        });
+      }
+      const outstanding = selectedInvoices.reduce((sum, invoice) => {
+        const total = Number(invoice.amount) || 0;
+        const paid = invoice.paidAmount !== undefined
+          ? Number(invoice.paidAmount) || 0
+          : invoice.status === 'LUNAS' ? total : 0;
+        return sum + Math.max(0, total - paid);
+      }, 0);
+      if (outstanding <= 0 || amount > outstanding) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_PAYMENT_AMOUNT', message: 'Nominal pembayaran melebihi sisa tagihan atau tagihan sudah lunas.' },
+        });
+      }
+
+      const now = new Date().toISOString();
+      const safeRequest: any = {
+        id: requestId,
+        referenceNumber: typeof body.referenceNumber === 'string' ? body.referenceNumber.trim().slice(0, 100) : requestId,
+        studentId,
+        studentName: student.name,
+        classGroupId: student.classGroupId || '',
+        amount,
+        paymentMethod: typeof body.paymentMethod === 'string' ? body.paymentMethod.trim().slice(0, 80) : '',
+        invoiceIds,
+        invoiceDetails: Array.isArray(body.invoiceDetails) ? body.invoiceDetails : [],
+        status: 'MENUNGGU_VERIFIKASI',
+        submittedAt: now,
+        notes: typeof body.notes === 'string' ? body.notes.slice(0, 1000) : '',
+        proofUrl: typeof body.proofUrl === 'string' ? body.proofUrl.slice(0, 2000) : '',
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (!safeRequest.paymentMethod) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION_FAILED', message: 'Metode pembayaran wajib diisi.' },
+        });
+      }
+      await service['store'].savePaymentVerification(safeRequest);
+      return res.status(201).json({ success: true, request: safeRequest });
+    } catch (err: any) {
+      const formatted = formatBackendError(err);
+      return res.status(formatted.statusCode).json({
+        success: false,
+        error: { code: formatted.code, message: formatted.message },
+      });
+    }
+  });
+
+  /**
    * POST /api/payment-verifications/approve
    * Persetujuan verifikasi transfer oleh Admin (ADMIN ONLY).
    * ADV-M-03: verifiedBy wajib berasal dari identitas token terverifikasi.
