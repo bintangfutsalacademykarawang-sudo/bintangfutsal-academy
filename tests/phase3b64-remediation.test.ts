@@ -784,17 +784,17 @@ async function runPhase3b64Suite() {
   });
 
   // =========================================================================
-  // PRIORITAS 7 — NEW-M-04: STUDENT REPORTS ADMIN-ONLY WRITE
+  // PRIORITAS 7 — NEW-M-04: STUDENT REPORTS BACKEND-ONLY WRITE
   // =========================================================================
-  console.log('\n[PRIORITAS 7 — NEW-M-04] Otorisasi studentReports (Admin-Only Write):');
+  console.log('\n[PRIORITAS 7 — NEW-M-04] Otorisasi studentReports (Trusted Backend-Only Write):');
 
-  await test('[STATIC RULES AUDIT] NEW-M-04.1: firestore.rules & firestore.staging.rules menutup write/delete Coach pada studentReports dan mempertahankan read Coach/Parent', () => {
+  await test('[STATIC RULES AUDIT] NEW-M-04.1: firestore.rules & firestore.staging.rules menutup seluruh client write studentReports dan mempertahankan read Coach/Parent', () => {
     for (const file of ['firestore.rules', 'firestore.staging.rules']) {
       const content = fs.readFileSync(path.resolve(process.cwd(), file), 'utf8');
       const repBlock = content.match(/match \/studentReports\/\{studentId\}\s*\{([\s\S]*?)\n\s*\}/);
       assert.ok(repBlock, `${file}: blok studentReports harus ada`);
-      assert.ok(repBlock[1].includes('allow write: if isValidId(studentId) && isAdmin();'), `${file}: studentReports write wajib Admin-only`);
-      assert.ok(!repBlock[1].includes('allow write: if isValidId(studentId) && (isAdmin() || isCoach())'), `${file}: Coach write studentReports harus ditutup`);
+      assert.ok(repBlock[1].includes('allow write: if false;'), `${file}: studentReports seluruh client write wajib ditutup; perubahan hanya melalui Trusted Backend`);
+      assert.ok(!/allow\s+(?:create|update|delete|write)[^;]*;/.test(repBlock[1].replace(/allow\s+read[^;]*;/g, '')), `${file}: tidak boleh ada izin client create/update/delete/write pada studentReports`);
       assert.ok(repBlock[1].includes('isCoach()'), `${file}: Coach read studentReports tetap dipertahankan`);
     }
   });
