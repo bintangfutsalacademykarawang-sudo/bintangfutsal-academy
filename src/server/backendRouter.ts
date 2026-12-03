@@ -1476,16 +1476,22 @@ export function createBackendRouter(options: RouterOptions = {}): Router {
       const body = req.body || {};
       const requestId = typeof body.id === 'string' ? body.id.trim() : '';
       const studentId = typeof body.studentId === 'string' ? body.studentId.trim() : '';
-      const invoiceIds = Array.isArray(body.invoiceIds)
-        ? [...new Set(body.invoiceIds.filter((id: unknown) => typeof id === 'string').map((id: string) => id.trim()).filter(Boolean))]
-        : [];
+      const rawInvoiceIds = Array.isArray(body.invoiceIds) ? body.invoiceIds : [];
+      const invoiceIds = rawInvoiceIds.filter((id: unknown) => typeof id === 'string').map((id: string) => id.trim());
       const amount = Number(body.amount);
+      const paymentMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim() : '';
+      const allowedPaymentMethods = new Set(['Tunai', 'Transfer Bank', 'QRIS']);
 
-      if (!requestId || requestId.length > 128 || !studentId || !invoiceIds.length || invoiceIds.length > 50 ||
-          !Number.isFinite(amount) || amount <= 0) {
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId) ||
+          !studentId || studentId.length > 128 ||
+          !invoiceIds.length || invoiceIds.length > 50 ||
+          invoiceIds.some((id: string) => !/^[A-Za-z0-9_-]{1,128}$/.test(id)) ||
+          new Set(invoiceIds).size !== invoiceIds.length ||
+          !Number.isSafeInteger(amount) || amount <= 0 ||
+          !allowedPaymentMethods.has(paymentMethod)) {
         return res.status(400).json({
           success: false,
-          error: { code: 'VALIDATION_FAILED', message: 'ID permintaan, siswa, daftar tagihan, dan nominal pembayaran wajib valid.' },
+          error: { code: 'VALIDATION_FAILED', message: 'ID permintaan, siswa, daftar tagihan unik, nominal rupiah bulat, dan metode pembayaran wajib valid.' },
         });
       }
 
@@ -1497,17 +1503,6 @@ export function createBackendRouter(options: RouterOptions = {}): Router {
           success: false,
           error: { code: 'PERMISSION_DENIED', message: 'Akun Parent tidak memiliki akses ke siswa yang dipilih.' },
         });
-      }
-
-      const existing = await service['store'].getPaymentVerification(requestId);
-      if (existing) {
-        if (existing.studentId !== studentId) {
-          return res.status(409).json({
-            success: false,
-            error: { code: 'IDEMPOTENCY_CONFLICT', message: 'ID permintaan sudah digunakan.' },
-          });
-        }
-        return res.json({ success: true, request: existing, alreadyExists: true });
       }
 
       const student = await service['store'].getStudent(studentId);
@@ -1539,6 +1534,22 @@ export function createBackendRouter(options: RouterOptions = {}): Router {
         });
       }
 
+      const proofUrl = typeof body.proofUrl === 'string' ? body.proofUrl.trim() : '';
+      const isHttpsProof = (() => {
+        try {
+          const parsed = new URL(proofUrl);
+          return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '';
+        } catch { return false; }
+      })();
+      const isBoundedImageDataUrl = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(proofUrl) &&
+        proofUrl.length <= 1500000;
+      if (proofUrl && proofUrl.length > 1500000 || (proofUrl && !isHttpsProof && !isBoundedImageDataUrl)) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_PROOF_URL', message: 'Bukti pembayaran harus berupa URL HTTPS atau gambar base64 yang valid dan berukuran terbatas.' },
+        });
+      }
+
       const now = new Date().toISOString();
       const safeRequest: any = {
         id: requestId,
@@ -1547,23 +1558,48 @@ export function createBackendRouter(options: RouterOptions = {}): Router {
         studentName: student.name,
         classGroupId: student.classGroupId || '',
         amount,
-        paymentMethod: typeof body.paymentMethod === 'string' ? body.paymentMethod.trim().slice(0, 80) : '',
+        paymentMethod,
         invoiceIds,
-        invoiceDetails: Array.isArray(body.invoiceDetails) ? body.invoiceDetails : [],
+        // Detail tagihan selalu dibentuk dari data server, bukan payload browser.
+        invoiceDetails: selectedInvoices.map((invoice: any) => ({
+          id: invoice.id,
+          type: invoice.type || '',
+          description: invoice.description || invoice.note || '',
+          amount: Number(invoice.amount) || 0,
+          paidAmount: Number(invoice.paidAmount) || 0,
+          remainingAmount: Math.max(0, (Number(invoice.amount) || 0) - (Number(invoice.paidAmount) || 0)),
+          status: invoice.status || '',
+        })),
         status: 'MENUNGGU_VERIFIKASI',
         submittedAt: now,
-        notes: typeof body.notes === 'string' ? body.notes.slice(0, 1000) : '',
-        proofUrl: typeof body.proofUrl === 'string' ? body.proofUrl.slice(0, 2000) : '',
+        notes: typeof body.notes === 'string' ? body.notes.trim().slice(0, 1000) : '',
+        proofUrl,
         createdAt: now,
         updatedAt: now,
       };
-      if (!safeRequest.paymentMethod) {
-        return res.status(400).json({
+
+      const createIfAbsent = service['store'].createPaymentVerificationIfAbsent;
+      if (typeof createIfAbsent !== 'function') {
+        return res.status(503).json({
           success: false,
-          error: { code: 'VALIDATION_FAILED', message: 'Metode pembayaran wajib diisi.' },
+          error: { code: 'ATOMIC_CREATE_UNAVAILABLE', message: 'Penyimpanan permintaan pembayaran atomik belum tersedia; permintaan ditolak.' },
         });
       }
-      await service['store'].savePaymentVerification(safeRequest);
+      const created = await createIfAbsent.call(service['store'], safeRequest);
+      if (!created) {
+        const existing = await service['store'].getPaymentVerification(requestId);
+        const samePayload = Boolean(existing &&
+          existing.studentId === studentId &&
+          existing.amount === amount &&
+          Array.isArray(existing.invoiceIds) &&
+          existing.invoiceIds.length === invoiceIds.length &&
+          invoiceIds.every((id: string) => existing.invoiceIds.includes(id)));
+        if (samePayload) return res.json({ success: true, request: existing, alreadyExists: true });
+        return res.status(409).json({
+          success: false,
+          error: { code: 'IDEMPOTENCY_CONFLICT', message: 'ID permintaan sudah digunakan untuk data pembayaran yang berbeda.' },
+        });
+      }
       return res.status(201).json({ success: true, request: safeRequest });
     } catch (err: any) {
       const formatted = formatBackendError(err);
