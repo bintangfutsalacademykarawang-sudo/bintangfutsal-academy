@@ -1073,6 +1073,16 @@ export class FirestoreBackendStore implements BackendDataStore {
     await docRef.set(stripUndefined(request), { merge: true });
   }
 
+  async createPaymentVerificationIfAbsent(request: PaymentVerificationRequest): Promise<boolean> {
+    const docRef = this.db.collection('paymentVerificationRequests').doc(request.id);
+    return await this.db.runTransaction(async (transaction: Transaction) => {
+      const existing = await transaction.get(docRef);
+      if (existing.exists) return false;
+      transaction.create(docRef, stripUndefined(request));
+      return true;
+    });
+  }
+
   /**
    * Jalankan transaksi Firestore sungguhan menggunakan Firebase Admin SDK.
    */
