@@ -122,16 +122,8 @@ service cloud.firestore {
         (tokenTimestampValid() && resource != null && 'userId' in resource.data && resource.data.userId == request.auth.uid)
       );
       allow create: if false;
-      allow update: if isValidId(studentId) &&
-        isAdmin() &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'customPassword',
-          'hasCustomPassword',
-          'phone',
-          'birthPlace',
-          'birthDate',
-          'documents'
-        ]);
+      // Semua perubahan siswa wajib melalui Trusted Backend Admin SDK.
+      allow update: if false;
       // NEW-M-05: Penghapusan siswa wajib via Trusted Backend Admin-only agar subkoleksi private ikut dibersihkan terkontrol
       allow delete: if false;
 
@@ -153,7 +145,8 @@ service cloud.firestore {
         isParentOfStudent(studentId) ||
         (tokenTimestampValid() && resource != null && 'userId' in resource.data && resource.data.userId == request.auth.uid)
       );
-      allow write: if isValidId(studentId) && isAdmin();
+      // Semua perubahan laporan siswa wajib melalui Trusted Backend Admin SDK.
+      allow write: if false;
     }
 
     // 3. INVOICES COLLECTION (SERVER-AUTHORITATIVE: WRITE VIA TRUSTED BACKEND ONLY)
@@ -180,7 +173,7 @@ service cloud.firestore {
         isAdmin() ||
         (tokenTimestampValid() && resource != null && 'studentId' in resource.data && isParentOfStudent(resource.data.studentId))
       );
-      allow create: if isValidParentPvrCreate(requestId);
+      allow create: if false; // Parent create juga wajib melalui Trusted Backend.
       allow update, delete: if false;
     }
 
